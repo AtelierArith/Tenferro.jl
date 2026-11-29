@@ -122,9 +122,19 @@ variables. `Tenferro.cuda_available()` probes the driver without opening an engi
 CUDA.jl is not required. It does not ship cuTENSOR, which the CUDA backend needs,
 and its JLL wrappers open the CUDA libraries with `RTLD_DEEPBIND`, which gives
 cuTENSOR a different cuBLAS instance from the engine's. Tenferro reads the same
-JLL artifacts directly, without loading the wrappers. Loading CUDA.jl in the same
-process is not supported yet: after CUDA.jl initializes the driver, tenferro's
-driver probe fails, so use one CUDA front end at a time.
+JLL artifacts directly, without loading the wrappers. CUDA.jl can share the
+process: load Tenferro before CUDA.jl, or make CUDA.jl use the system driver
+instead of its bundled one, once:
+
+```julia
+using Pkg
+Pkg.add("CUDA_Driver_jll")   # must be a direct dependency for the preference to apply
+Pkg.set_preferences!("CUDA_Driver_jll", "compat" => false)
+# restart Julia; any load order now works
+```
+
+Two drivers in one process (the bundled one and the system one) break tenferro's
+driver probe, so the preference keeps CUDA.jl on the system driver.
 
 Eager tensors are uploaded when a leaf is created from a Julia array and
 values or gradients are downloaded when they are read back with `Array` (or a
@@ -135,9 +145,10 @@ Float32 rate).
 
 `AbstractGPUArray` inputs (for example, CUDA.jl's `CuArray`) are accepted and
 select the CUDA backend automatically when no device was chosen explicitly;
-gradients come back in the input's array type. Load Tenferro before CUDA.jl: the
-system driver must be opened before CUDA.jl's bundled driver, or the device
-probe fails (Tenferro warns when it sees CUDA.jl already loaded).
+gradients come back in the input's array type. Load Tenferro before CUDA.jl, or
+disable CUDA.jl's bundled driver with the `CUDA_Driver_jll` preference above;
+otherwise the device probe fails (Tenferro warns with the exact commands when it
+sees CUDA.jl already loaded).
 
 The bridge's fused dense, cross-entropy, activation and sliding-window kernels
 are CPU-only. On CUDA the same operations are composed from core operations

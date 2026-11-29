@@ -38,10 +38,13 @@ end
 function __init__()
     _use_blas_gemm(true)
     _preload_cuda_driver()
-    if any(m -> nameof(m) === :CUDA, values(Base.loaded_modules))
-        @warn "CUDA.jl was loaded before Tenferro. Load Tenferro/TenferroLux first: " *
-              "the system CUDA driver must be loaded before CUDA.jl's bundled driver, " *
-              "otherwise Tenferro's CUDA device probe fails." maxlog = 1
+    if any(m -> nameof(m) === :CUDA, values(Base.loaded_modules)) && cuda_device_count() == 0
+        @warn "CUDA.jl loaded its forward-compatible driver before Tenferro, and the " *
+              "CUDA device probe fails. Add CUDA_Driver_jll as a direct dependency and " *
+              "disable the bundled driver once:\n" *
+              "    Pkg.add(\"CUDA_Driver_jll\")\n" *
+              "    Pkg.set_preferences!(\"CUDA_Driver_jll\", \"compat\" => false)\n" *
+              "then restart Julia. Loading Tenferro/TenferroLux before CUDA.jl also works." maxlog = 1
     end
     # Read TENFERRO_DEVICE once, so an invalid value fails at load time. The native
     # window/dense/xent kernels are CPU-only; CUDA uses their generic compositions.
