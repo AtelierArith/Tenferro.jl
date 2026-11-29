@@ -16,12 +16,58 @@ static ALLOCATOR: alloc::CachingAlloc = alloc::CachingAlloc;
 
 use tenferro_ad::{EagerRuntime, EagerSession, EagerTensor, Tensor};
 
-/// Run `f` in an eager session of `ctx` on the shared CPU engine.
+/// Run `f` in an eager session of `ctx` on the shared engine (CPU or CUDA).
 fn eager_session<T, E: From<tenferro_ad::Error>>(
     ctx: &std::sync::Arc<EagerRuntime>,
     f: impl FnOnce(&mut EagerSession<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
-    engine::with_engine(|engine| ctx.with_eager_session(engine, f))
+    engine::with_backend(|engine| ctx.with_eager_session(engine.as_exec(), f))
+}
+
+/// Import `tensor` (already on the shared engine's device) as a leaf.
+///
+/// A host tensor becomes a leaf without a session on the CPU; a device tensor
+/// needs the engine, so CUDA leaves are created inside an eager session.
+fn leaf_from(
+    ctx: &std::sync::Arc<EagerRuntime>,
+    tensor: Tensor,
+    requires_grad: bool,
+) -> FfiResult<EagerTensor> {
+    if engine::with_backend(|engine| engine.is_cuda()) {
+        Ok(eager_session(ctx, |session| {
+            if requires_grad {
+                session.variable_from(tensor)
+            } else {
+                session.constant_from(tensor)
+            }
+        })?)
+    } else {
+        Ok(if requires_grad {
+            ctx.variable_from(tensor)?
+        } else {
+            ctx.constant_from(tensor)?
+        })
+    }
+}
+
+/// Select the process-wide backend: `-1` is the CPU, `0` and above are CUDA
+/// device ordinals. The engine is opened eagerly, so an unavailable device or
+/// driver is reported here.
+#[julia]
+pub fn set_device(device: i32) -> Result<i32, String> {
+    engine::set_device(device)
+}
+
+/// The process-wide backend: `-1` is the CPU, `0` and above are CUDA ordinals.
+#[julia]
+pub fn device() -> i32 {
+    engine::device()
+}
+
+/// The number of CUDA devices visible to the driver (`0` when CUDA is unavailable).
+#[julia]
+pub fn cuda_device_count() -> i32 {
+    engine::cuda_device_count()
 }
 
 /// Request `threads` CPU worker threads for tenferro-rs kernels (1 = serial).
@@ -355,20 +401,14 @@ pub fn derivative_cache_stats(out: &mut [u64]) -> Result<i32, String> {
     Ok(0)
 }
 
-/// Copy an accumulated eager gradient into an owned column-major tensor.
-fn gradient_tensor(grad: &tenferro_ad::GradientValue) -> FfiResult<Tensor> {
-    let shape = grad.shape().to_vec();
-    macro_rules! copy {
-        ($ty:ty) => {
-            Tensor::from_vec_col_major(shape, grad.as_slice::<$ty>()?.to_vec())?
-        };
-    }
-    Ok(match grad.dtype() {
-        tenferro_ad::DType::F32 => copy!(f32),
-        tenferro_ad::DType::F64 => copy!(f64),
-        tenferro_ad::DType::C32 => copy!(num_complex::Complex32),
-        tenferro_ad::DType::C64 => copy!(num_complex::Complex64),
-        _ => return Err("unsupported gradient element type".into()),
+/// Copy an accumulated eager gradient into an owned host tensor.
+///
+/// On CUDA the gradient is materialized in device memory and downloaded; on the
+/// CPU it is the same host copy as before.
+fn gradient_host_tensor(grad: &tenferro_ad::GradientValue) -> FfiResult<Tensor> {
+    engine::with_backend(|engine| -> FfiResult<Tensor> {
+        let tensor = grad.to_tensor(engine.as_tensor_engine())?;
+        Ok(engine.download(tensor)?)
     })
 }
 
@@ -426,18 +466,14 @@ impl EagerGraph {
         shape: &[usize],
         kind: i32,
     ) -> Result<i64, String> {
-        let result = (|| {
+        let result = (|| -> FfiResult<EagerTensor> {
             let tensor = input_tensor(data, shape, kind)?;
+            let tensor = engine::with_backend(|engine| engine.upload(tensor))?;
             let ctx = self
                 .ctx
                 .as_ref()
-                .ok_or_else(|| self.init_error.as_str())?
-                .clone();
-            Ok(if matches!(kind, 0 | 1 | 4 | 5) {
-                ctx.variable_from(tensor)?
-            } else {
-                ctx.constant_from(tensor)?
-            })
+                .ok_or_else(|| self.init_error.as_str())?;
+            leaf_from(ctx, tensor, matches!(kind, 0 | 1 | 4 | 5))
         })();
         let value = result.map_err(|err: Box<dyn std::error::Error>| err.to_string())?;
         Ok(self.push(value))
@@ -454,8 +490,9 @@ impl EagerGraph {
     ) -> Result<i64, String> {
         let result = (|| -> FfiResult<EagerTensor> {
             let tensor = input_tensor(data, shape, kind)?;
+            let tensor = engine::with_backend(|engine| engine.upload(tensor))?;
             let ctx = self.ctx.as_ref().ok_or_else(|| self.init_error.as_str())?;
-            Ok(ctx.constant_from(tensor)?)
+            leaf_from(ctx, tensor, false)
         })();
         let value = result.map_err(|err| err.to_string())?;
         Ok(self.push(value))
@@ -479,6 +516,7 @@ impl EagerGraph {
                 }
             }
             let value = eager_session(ctx, |s| s.duplicate_value(node))?;
+            let value = engine::with_backend(|engine| engine.download(value))?;
             copy_tensor(&value, out, kind)
         })();
         result.map(|_| 0).map_err(|err| err.to_string())
@@ -490,7 +528,7 @@ impl EagerGraph {
             let ctx = self.ctx.as_ref().ok_or_else(|| self.init_error.as_str())?;
             let input = self.nodes.get(node).ok_or("invalid input")?;
             let value = eager_session(ctx, |s| s.duplicate_value(input))?;
-            Ok(ctx.variable_from(value)?)
+            leaf_from(ctx, value, true)
         })();
         let value = result.map_err(|err: Box<dyn std::error::Error>| err.to_string())?;
         Ok(self.push(value))
@@ -598,7 +636,7 @@ impl EagerGraph {
                             return Ok(());
                         }
                     }
-                    copy_tensor(&gradient_tensor(grad)?, out, kind)
+                    copy_tensor(&gradient_host_tensor(grad)?, out, kind)
                 }
                 GradEntry::Node(node) => {
                     if let Ok(value) = node.value() {
@@ -606,7 +644,9 @@ impl EagerGraph {
                             return Ok(());
                         }
                     }
-                    copy_tensor(&eager_session(ctx, |s| s.duplicate_value(node))?, out, kind)
+                    let value = eager_session(ctx, |s| s.duplicate_value(node))?;
+                    let value = engine::with_backend(|engine| engine.download(value))?;
+                    copy_tensor(&value, out, kind)
                 }
             }
         })();
@@ -1242,7 +1282,7 @@ fn run_traced(
         _ => None,
     };
     let values =
-        engine::with_engine_programs(|engine, programs| programs.run(engine, &program, inputs.as_deref(), call))?;
+        engine::with_engine_programs(|engine, programs| programs.run(engine, &program, inputs.as_deref(), call))??;
     if values.len() != outputs.len() {
         return Err("traced program returned the wrong number of outputs".into());
     }
@@ -1317,7 +1357,7 @@ fn check_same_values(a: &[Tensor], b: &[Tensor]) -> FfiResult<()> {
 /// Entries, hits and misses of the prepared traced program cache of the shared engine.
 #[julia]
 pub fn traced_cache_stats(out: &mut [u64]) -> Result<i32, String> {
-    let (entries, hits, misses) = engine::with_engine_programs(|_, programs| programs.stats());
+    let (entries, hits, misses) = engine::with_engine_programs(|_, programs| programs.stats())?;
     if out.len() != 3 {
         return Err("statistics buffer must have three entries".into());
     }
@@ -1419,7 +1459,7 @@ impl TracedGraph {
         // A graph with this log was differentiated before: defer tracing the reverse pass,
         // which a later evaluation of the same log does not need.
         let log = &self.log;
-        let known = engine::with_engine_programs(|_, programs| programs.vjp_pattern(log));
+        let known = engine::with_engine_programs(|_, programs| programs.vjp_pattern(log))?;
         if let Some(pattern) = known.filter(|pattern| pattern.len() == inputs.len()) {
             let mut next = self.node_count();
             for (slot, &has) in out.iter_mut().zip(pattern.iter()) {
@@ -1446,7 +1486,7 @@ impl TracedGraph {
         let grads = result.map_err(|err| err.to_string())?;
         let pattern: Box<[bool]> = grads.iter().map(Option::is_some).collect();
         let key: Box<[u64]> = self.log.as_slice().into();
-        engine::with_engine_programs(|_, programs| programs.store_vjp(key, pattern));
+        engine::with_engine_programs(|_, programs| programs.store_vjp(key, pattern))?;
         for (slot, grad) in out.iter_mut().zip(grads) {
             *slot = match grad {
                 Some(value) => self.push(value),
@@ -2057,7 +2097,7 @@ impl TracedGraph {
         key.push(ids.len() as u64);
         key.extend(ids.iter().map(|&id| id as u64));
         let nodes = &self.nodes;
-        let cached = engine::with_engine_programs(|engine, programs| programs.run_call(engine, &key, nodes))?;
+        let cached = engine::with_engine_programs(|engine, programs| programs.run_call(engine, &key, nodes))??;
         let values = match cached {
             Some(values) if !verify_calls() => values,
             cached => {

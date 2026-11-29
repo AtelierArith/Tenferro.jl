@@ -7,7 +7,8 @@ import ADTypes
 using ADTypes: AbstractADType
 import DifferentiationInterface
 
-public stopgrad, constant, context, DifferentiableElement, num_threads, set_num_threads, dense, logitcrossentropy
+public stopgrad, constant, context, DifferentiableElement, num_threads, set_num_threads, dense, logitcrossentropy,
+    device, set_device!, cuda_available, cuda_device_count
 
 export TypedTensor, AutoTenferro, EagerContext, EagerTensor, EagerScalar, AutoTenferroTraced, TracedContext, TracedTensor
 
@@ -30,6 +31,12 @@ function _use_blas_gemm(on::Bool)
     return RustCrate.set_blas_gemm(sgemm, dgemm) != 0
 end
 
-__init__() = (_use_blas_gemm(true); nothing)
+function __init__()
+    _use_blas_gemm(true)
+    # Read TENFERRO_DEVICE once, so an invalid value fails at load time. The native
+    # window/dense/xent kernels are CPU-only; CUDA uses their generic compositions.
+    _NATIVE_KERNELS[] = _device_code() < 0
+    return nothing
+end
 
 end

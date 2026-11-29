@@ -312,7 +312,7 @@ function _conv(x::_ADTensor, w::_ADTensor, stride, lo, hi, dilation, groups::Int
     w.dims[S + 1] * g == cin || throw(DimensionMismatch("expected $(w.dims[S + 1] * g) input channels, got $cin"))
     n = ntuple(d -> x.dims[d] + max(x.dims[d] - 1, 0) * interior[d], S)
     out = ntuple(d -> _conv_out(n[d], kernel[d], stride[d], dilation[d], lo[d], hi[d]), S)
-    if x isa _NativeWindow
+    if x isa _NativeWindow && _native_kernels()
         cols = _im2col(x, kernel, stride, dilation, lo, out; flip=flip, interior=interior)
         sp = ntuple(identity, S + 1)
         y = if g == 1
@@ -381,7 +381,7 @@ function _conv_filter(x::_ADTensor, dy::_ADTensor, kernel, stride, lo, dilation,
     cin, batch, cout = x.dims[S + 1], x.dims[S + 2], dy.dims[S + 1]
     g = Int(groups)
     sp = ntuple(identity, S)
-    if x isa _NativeWindow
+    if x isa _NativeWindow && _native_kernels()
         cols = _im2col(x, kernel, stride, dilation, lo, out; flip=flip)
         g == 1 && return _dot_general(cols, dy, (map(d -> d + S + 1, sp)..., 2S + 2), (sp..., S + 2))
         p = reshape(cols, (kernel..., cin ÷ g, g, out..., batch))
@@ -426,7 +426,7 @@ function _pool(x::_ADTensor, mode::Symbol, kernel, stride, lo, hi, dilation, out
     # Non-overlapping windows are a reshape: reduce them directly. Otherwise
     # combine one output-sized slice per kernel offset.
     disjoint = all(d -> stride[d] == kernel[d] && (dilation[d] == 1 || kernel[d] == 1), 1:S)
-    native = x isa _NativeWindow
+    native = x isa _NativeWindow && _native_kernels()
     if mode === :max && native
         return _pool_kernel(_MAXPOOL, x, kernel, stride, dilation, lo, out)
     elseif mode === :max
@@ -623,6 +623,12 @@ _dense_lift(ref, ::Nothing, ::Type{T}) where {T} = nothing
 
 _native_float(::Type{T}) where {T} = T === Float32 || T === Float64
 
+# The bridge's fused dense/xent and window kernels are CPU-only. On CUDA the same
+# operations are composed from core ops (dot_general, slicing, reductions), which
+# keeps them differentiable; `set_device!` keeps this flag in sync.
+const _NATIVE_KERNELS = Ref(true)
+_native_kernels() = _NATIVE_KERNELS[]
+
 """
     Tenferro.dense(σ, W, x, b=nothing)
 
@@ -658,7 +664,7 @@ function dense(σ::F, W, x, b=nothing) where {F}
     ref = _reference(W, x, b)
     T = eltype(ref)
     act = _dense_act(σ)
-    if act !== nothing && _native_float(T) && all(v -> v === nothing || eltype(v) === T, (W, x, b))
+    if act !== nothing && _native_float(T) && _native_kernels() && all(v -> v === nothing || eltype(v) === T, (W, x, b))
         Wt, xt, bt = _dense_lift(ref, W, T), _dense_lift(ref, x, T), _dense_lift(ref, b, T)
         ids = bt === nothing ? UInt[Wt.id, xt.id] : UInt[Wt.id, xt.id, bt.id]
         id = _bridge(ref, RustCrate.dense_node, RustCrate.traced_dense_node, ids, act)
@@ -691,6 +697,13 @@ function logitcrossentropy(ŷ::_ADTensor, y; agg=Statistics.mean)
     c = ndims(ŷ) == 0 ? 1 : size(ŷ, 1)
     m = length(ŷ) ÷ max(c, 1)
     scale = agg === sum ? 1.0 : 1.0 / m
+    if !_native_kernels()
+        # The native xent kernel is CPU-only: compose the loss from differentiable
+        # core operations instead. `scale` already contains the mean's 1/m.
+        l = _softmax(ŷ, 1; log=true)
+        t = y isa _ADTensor ? y : _constant_tensor(ŷ, convert(AbstractArray{T}, y))
+        return _B.broadcasted(*, -sum(t .* l), convert(T, scale))
+    end
     h = ndims(ŷ) == 2 ? ŷ : reshape(ŷ, (c, m))
     if y isa _ADTensor
         _same_graph(ŷ, y)
