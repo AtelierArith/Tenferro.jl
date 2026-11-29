@@ -133,6 +133,12 @@ GPU-resident parameter workspace is not implemented yet. Float32 is the
 practical choice (the RTX 3060, for example, runs Float64 at 1/64 of its
 Float32 rate).
 
+`AbstractGPUArray` inputs (for example, CUDA.jl's `CuArray`) are accepted and
+select the CUDA backend automatically when no device was chosen explicitly;
+gradients come back in the input's array type. Load Tenferro before CUDA.jl: the
+system driver must be opened before CUDA.jl's bundled driver, or the device
+probe fails (Tenferro warns when it sees CUDA.jl already loaded).
+
 The bridge's fused dense, cross-entropy, activation and sliding-window kernels
 are CPU-only. On CUDA the same operations are composed from core operations
 (`dot_general`, slicing, reductions, elementwise broadcasts), so they stay

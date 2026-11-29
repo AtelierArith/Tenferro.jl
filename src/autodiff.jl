@@ -40,12 +40,33 @@ _array_leaves(x::ADArray) = (x,)
 _array_leaves(x::Union{Tuple,NamedTuple}) = _concat(map(_array_leaves, Tuple(x))...)
 _array_leaves(x) = ()
 
+_has_gpu_array(::AbstractGPUArray) = true
+_has_gpu_array(x::Union{Tuple,NamedTuple}) = any(_has_gpu_array, values(x))
+_has_gpu_array(x) = false
+
+# A GPU array implies the CUDA backend unless the caller selected a device explicitly.
+function _select_device(backend::_Backend, x, contexts)
+    backend isa AutoTenferro || return nothing
+    _DEVICE_EXPLICIT[] && return nothing
+    stacked = _has_gpu_array(x) || any(c -> _has_gpu_array(DI.unwrap(c)), contexts)
+    stacked && device() === :cpu && set_device!(:cuda)
+    return nothing
+end
+
+# Return a gradient leaf as the same array type as its input (`CuArray` in, `CuArray` out).
+_match_inputs(x::AbstractGPUArray, g::AbstractArray) = copyto!(similar(x, eltype(g), size(g)), g)
+_match_inputs(x::AbstractArray, g) = g
+_match_inputs(x::Tuple, g::Tuple) = map(_match_inputs, x, g)
+_match_inputs(x::NamedTuple{K}, g::NamedTuple) where {K} = NamedTuple{K}(_match_inputs(Tuple(x), Tuple(g)))
+_match_inputs(x, g) = g
+
 # Run `f` on tensors of a new context and pass the context, the input tensors and the output
 # to `body`. The context is closed when `body` returns or anything throws: its tenferro-rs
 # graph is freed at once instead of whenever Julia's GC finalizes it. (Live eager graphs
 # share one runtime, whose reverse passes scan every live tensor, so graphs left for the GC
 # make later steps slower.) Tensors of the context must not be used after the call.
 function _record(body::B, backend::_Backend, f::F, x, contexts) where {B,F}
+    _select_device(backend, x, contexts)
     ctx = _new_context(backend)
     try
         inputs = _tree_inputs(ctx, x)
@@ -134,7 +155,7 @@ function _gradient(backend::_Backend, f::F, x, contexts, want_value::Bool) where
             return value[], grads
         end
         grads = _reverse(ctx, output, inputs, seed, want_value)
-        return (want_value ? _value(output) : nothing), grads
+        return (want_value ? _value(output) : nothing), _match_inputs(x, grads)
     end
 end
 
@@ -156,7 +177,7 @@ function _pullback(backend::_Backend, f::F, x, seeds::Tuple, contexts, want_valu
         grads = map(seeds) do seed
             _reverse(ctx, output, inputs, _seed(ctx, _check_seed(output, seed)), want_value)
         end
-        return (want_value ? _value(output) : nothing), grads
+        return (want_value ? _value(output) : nothing), map(g -> _match_inputs(x, g), grads)
     end
 end
 

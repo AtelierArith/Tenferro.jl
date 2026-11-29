@@ -16,6 +16,22 @@ function _read_array(f, ::Type{T}, dims) where {T}
     return out
 end
 
+# Whether the device came from the environment or `set_device!` (then GPU arrays
+# do not switch it implicitly).
+const _DEVICE_EXPLICIT = Ref(false)
+
+# Load the system CUDA driver before CUDA.jl can load its bundled one. cudarc
+# resolves `libcuda.so.1` by name, and a process where CUDA.jl loaded its bundled
+# driver first fails tenferro's driver probe.
+function _preload_cuda_driver()
+    try
+        Libdl.dlopen("libcuda.so.1", Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+    catch
+        # No driver on this host: CPU use is unaffected.
+    end
+    return nothing
+end
+
 # RustCall exposes mutable Rust objects; serialize all accesses to each object.
 mutable struct _RustState{T}
     value::Union{Nothing,T}
@@ -272,6 +288,7 @@ function set_device!(device::Symbol, ordinal::Integer=0)
     end
     code < 0 || setup_cuda!()
     RustCall.result_to_exception(RustCrate.set_device(Int32(code)))
+    _DEVICE_EXPLICIT[] = true
     _NATIVE_KERNELS[] = code < 0
     return device
 end

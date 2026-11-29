@@ -3,6 +3,7 @@ module Tenferro
 using RustCall
 using Statistics
 using LinearAlgebra
+using GPUArraysCore: AbstractGPUArray
 import Libdl
 import Artifacts
 import LazyArtifacts
@@ -36,10 +37,18 @@ end
 
 function __init__()
     _use_blas_gemm(true)
+    _preload_cuda_driver()
+    if any(m -> nameof(m) === :CUDA, values(Base.loaded_modules))
+        @warn "CUDA.jl was loaded before Tenferro. Load Tenferro/TenferroLux first: " *
+              "the system CUDA driver must be loaded before CUDA.jl's bundled driver, " *
+              "otherwise Tenferro's CUDA device probe fails." maxlog = 1
+    end
     # Read TENFERRO_DEVICE once, so an invalid value fails at load time. The native
     # window/dense/xent kernels are CPU-only; CUDA uses their generic compositions.
     code = _device_code()
     _NATIVE_KERNELS[] = code < 0
+    # An explicit TENFERRO_DEVICE (including `cpu`) wins over GPU-array detection.
+    _DEVICE_EXPLICIT[] = haskey(ENV, "TENFERRO_DEVICE")
     # `TENFERRO_DEVICE=cuda` never goes through `set_device!`; configure the loader here.
     code < 0 || setup_cuda!()
     return nothing

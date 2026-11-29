@@ -2,7 +2,7 @@
 
 julia_version = "1.13.3"
 manifest_format = "2.1"
-project_hash = "a3bc359dd06011e74c95a3aaff8331a5bd4760db"
+project_hash = "41ae18186d0fa0218da5128b2c57ec9c6a0d8978"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -1054,7 +1054,7 @@ uuid = "a4e569a6-e804-4fa4-b0f3-eef7a1d5b13e"
 version = "1.10.0"
 
 [[deps.Tenferro]]
-deps = ["ADTypes", "Artifacts", "CUDA_Compiler_jll", "CUDA_Runtime_jll", "CUTENSOR_jll", "DifferentiationInterface", "LazyArtifacts", "Libdl", "LinearAlgebra", "RustCall", "Statistics"]
+deps = ["ADTypes", "Artifacts", "CUDA_Compiler_jll", "CUDA_Runtime_jll", "CUTENSOR_jll", "DifferentiationInterface", "GPUArraysCore", "LazyArtifacts", "Libdl", "LinearAlgebra", "RustCall", "Statistics"]
 path = "."
 uuid = "d33ea9cf-7ee9-48af-8625-0ce6eefcc2e6"
 version = "0.1.0"
