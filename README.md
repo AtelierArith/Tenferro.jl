@@ -109,11 +109,22 @@ Tenferro.set_device!(:cpu)       # back to the CPU
 ```
 
 The engine uses tenferro-rs's CUDA backend (CUDA 12.6.2 or later, cuBLAS,
-cuSOLVER, cuFFT and cuTENSOR 2.x). They are loaded at run time; point the
-loader at non-standard installations with `TENFERRO_CUTENSOR_PATH`,
+cuSOLVER, cuFFT and cuTENSOR 2.x). Its libraries are found automatically:
+`Tenferro.setup_cuda!` uses the CUDA JLL artifacts (`CUDA_Runtime_jll`,
+`CUDA_Compiler_jll`, `CUTENSOR_jll`), which are downloaded on first GPU use, and
+falls back to an installed toolkit (`CUDA_PATH`, `/usr/local/cuda*`), the
+`nvidia-*-cu12` pip packages and `~/.local/lib`. It is called for you when CUDA is
+selected, so `TENFERRO_DEVICE=cuda` is enough: no `LD_LIBRARY_PATH`, no manual
+cuTENSOR. Only non-standard installations need explicit `TENFERRO_CUTENSOR_PATH`,
 `TENFERRO_CUBLAS_PATH`, `TENFERRO_CUSOLVER_PATH` and `TENFERRO_CUFFT_PATH`
-(and `LD_LIBRARY_PATH`). `Tenferro.cuda_available()` probes the driver without
-opening an engine.
+variables. `Tenferro.cuda_available()` probes the driver without opening an engine.
+
+CUDA.jl is not required. It does not ship cuTENSOR, which the CUDA backend needs,
+and its JLL wrappers open the CUDA libraries with `RTLD_DEEPBIND`, which gives
+cuTENSOR a different cuBLAS instance from the engine's. Tenferro reads the same
+JLL artifacts directly, without loading the wrappers. Loading CUDA.jl in the same
+process is not supported yet: after CUDA.jl initializes the driver, tenferro's
+driver probe fails, so use one CUDA front end at a time.
 
 Eager tensors are uploaded when a leaf is created from a Julia array and
 values or gradients are downloaded when they are read back with `Array` (or a

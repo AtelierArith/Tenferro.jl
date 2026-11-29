@@ -40,6 +40,188 @@ function _close_state(state::_RustState)
     return nothing
 end
 
+# CUDA libraries from Julia artifacts (see TenferroCUDAExt).
+#
+# `dlopen`ing them with `RTLD_GLOBAL` registers the CUDA 12 sonames cudarc looks up
+# by name (libcudart.so.12, libnvrtc.so.12); the explicit TENFERRO_*_PATH variables
+# cover the libraries tenferro loads by path.
+# Directories of common CUDA installations: the CUDA toolkit, pip packages
+# (`nvidia-*-cu12`), and the user-local library directory.
+function _cuda_library_dirs()
+    dirs = String[]
+    for key in ("CUDA_PATH", "CUDA_HOME")
+        root = get(ENV, key, "")
+        isempty(root) || append!(dirs, (joinpath(root, "lib64"), joinpath(root, "lib")))
+    end
+    for root in readdir("/usr/local"; join = true)
+        occursin(r"^cuda", basename(root)) || continue
+        append!(dirs, (joinpath(root, "lib64"), joinpath(root, "lib")))
+    end
+    for python in ("python3.13", "python3.12", "python3.11", "python3.10")
+        base = joinpath(homedir(), ".local", "lib", python, "site-packages", "nvidia")
+        isdir(base) || continue
+        for package in readdir(base; join = true)
+            lib = joinpath(package, "lib")
+            isdir(lib) && push!(dirs, lib)
+        end
+    end
+    append!(dirs, [
+        joinpath(homedir(), ".local", "lib"),
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/lib/aarch64-linux-gnu",
+    ])
+    return unique(filter(isdir, dirs))
+end
+
+function _cutensor_library_dirs()
+    dirs = String[]
+    for root in readdir("/usr/local"; join = true)
+        occursin(r"^cuda", basename(root)) || continue
+        push!(dirs, joinpath(root, "lib64"))
+    end
+    append!(dirs, [
+        "/usr/lib/x86_64-linux-gnu/libcutensor/12",
+        "/usr/lib/x86_64-linux-gnu/libcutensor/11",
+        joinpath(homedir(), ".local", "lib", "libcutensor", "12"),
+        joinpath(homedir(), ".local", "lib"),
+    ])
+    return unique(filter(isdir, dirs))
+end
+
+# `libfoo.so` or its first versioned sibling `libfoo.so.12`.
+function _library_in(dirs, name)
+    for dir in dirs
+        path = joinpath(dir, name)
+        isfile(path) && return path
+        for entry in readdir(dir)
+            startswith(entry, name) && isfile(joinpath(dir, entry)) && return joinpath(dir, entry)
+        end
+    end
+    return nothing
+end
+
+# A lazy artifact from a JLL package, selected for a CUDA 12 platform. The JLL
+# modules are deliberately not loaded (their `__init__` opens the libraries with
+# RTLD_DEEPBIND, which gives cuTENSOR a different cuBLAS instance).
+const _JLL_UUIDS = Dict(
+    "CUDA_Runtime_jll" => Base.UUID("76a88914-d11a-5bdc-97e0-2f5a05c973a2"),
+    "CUDA_Compiler_jll" => Base.UUID("d1e2174e-dfdc-576e-b43e-73b79eb1aca8"),
+    "CUTENSOR_jll" => Base.UUID("35b6c64b-1ee1-5834-92a3-3f624899209a"),
+)
+
+function _jll_artifact_dir(package, artifact, cuda_versions)
+    uuid = get(_JLL_UUIDS, package, nothing)
+    uuid === nothing && return nothing
+    path = Base.locate_package(Base.PkgId(uuid, package))
+    path === nothing && return nothing
+    toml = joinpath(dirname(dirname(path)), "Artifacts.toml")
+    isfile(toml) || return nothing
+    host = Base.BinaryPlatforms.HostPlatform()
+    for cuda in cuda_versions
+        platform = Base.BinaryPlatforms.Platform(
+            Base.BinaryPlatforms.arch(host), Base.BinaryPlatforms.os(host); cuda, libc = "glibc"
+        )
+        hash = try
+            Artifacts.artifact_hash(artifact, toml; platform)
+        catch
+            nothing
+        end
+        hash === nothing && continue
+        return try
+            LazyArtifacts.ensure_artifact_installed(artifact, toml; platform)
+        catch
+            Artifacts.artifact_path(hash)
+        end
+    end
+    return nothing
+end
+
+# CUDA libraries from the JLL artifacts (no toolkit or pip install needed).
+function _jll_cuda_paths()
+    cuda = _jll_artifact_dir(
+        "CUDA_Runtime_jll", "CUDA_Runtime", ("12.8", "12.9", "12.6", "12.5", "12.0")
+    )
+    compiler = _jll_artifact_dir(
+        "CUDA_Compiler_jll", "CUDA_Compiler", ("12.8", "12.9", "12.6", "12.5", "12.0")
+    )
+    cutensor = _jll_artifact_dir("CUTENSOR_jll", "CUTENSOR", ("12.0",))
+    lib(path, name) = path === nothing ? nothing : _library_in([joinpath(path, "lib")], name)
+    return (;
+        cudart=lib(cuda, "libcudart.so"),
+        nvrtc=lib(compiler, "libnvrtc.so"),
+        nvrtc_builtins=lib(compiler, "libnvrtc-builtins.so"),
+        nvjitlink=lib(compiler, "libnvJitLink.so"),
+        cublas=lib(cuda, "libcublas.so"),
+        cublaslt=lib(cuda, "libcublasLt.so"),
+        cusolver=lib(cuda, "libcusolver.so"),
+        cusparse=lib(cuda, "libcusparse.so"),
+        cufft=lib(cuda, "libcufft.so"),
+        cutensor=lib(cutensor, "libcutensor.so"),
+    )
+end
+
+const _CUDA_SETUP = Ref(false)
+
+"""
+    Tenferro.setup_cuda!(; force=false) -> NamedTuple
+
+Locate the CUDA runtime, cuBLAS, cuSOLVER, cuFFT, NVRTC and cuTENSOR from common
+installations (the CUDA toolkit, `nvidia-*-cu12` pip packages, and
+`~/.local/lib`) and configure the loader tenferro-rs uses. Explicit
+`TENFERRO_*_PATH` environment variables win. Called automatically when the CUDA
+device is selected; returns the paths it found (`nothing` for a missing library).
+"""
+function setup_cuda!(; force::Bool=false)
+    (force || !_CUDA_SETUP[]) || return _cuda_paths()
+    # The JLL artifacts are self-contained and version-matched; an installed
+    # toolkit or pip package is the fallback.
+    jll = _jll_cuda_paths()
+    dirs = _cuda_library_dirs()
+    cudart = _first(jll.cudart, _library_in(dirs, "libcudart.so"))
+    nvrtc = _first(jll.nvrtc, _library_in(dirs, "libnvrtc.so"))
+    nvrtc_builtins = _first(jll.nvrtc_builtins, _library_in(dirs, "libnvrtc-builtins.so"))
+    nvjitlink = _first(jll.nvjitlink, _library_in(dirs, "libnvJitLink.so"))
+    # An explicit path wins over the detected one.
+    cublas = _first(get(ENV, "TENFERRO_CUBLAS_PATH", nothing), _first(jll.cublas, _library_in(dirs, "libcublas.so")))
+    cublaslt = _first(jll.cublaslt, _library_in(dirs, "libcublasLt.so"))
+    cusolver = _first(get(ENV, "TENFERRO_CUSOLVER_PATH", nothing), _first(jll.cusolver, _library_in(dirs, "libcusolver.so")))
+    cusparse = _first(jll.cusparse, _library_in(dirs, "libcusparse.so"))
+    cufft = _first(get(ENV, "TENFERRO_CUFFT_PATH", nothing), _first(jll.cufft, _library_in(dirs, "libcufft.so")))
+    cutensor = _first(
+        get(ENV, "TENFERRO_CUTENSOR_PATH", nothing),
+        _first(jll.cutensor, _library_in(_cutensor_library_dirs(), "libcutensor.so")),
+    )
+    # cudarc resolves libcudart/libnvrtc by soname; RTLD_GLOBAL makes the loaded
+    # copies visible to it. tenferro loads cuBLAS/cuSOLVER/cuFFT/cuTENSOR by path.
+    for lib in (cudart, nvrtc, nvrtc_builtins, nvjitlink, cublas, cublaslt, cusolver, cusparse, cufft, cutensor)
+        lib === nothing && continue
+        try
+            Libdl.dlopen(lib, Libdl.RTLD_LAZY | Libdl.RTLD_GLOBAL)
+        catch
+            # `set_device!` reports the typed failure when the library is needed.
+        end
+    end
+    _env_default("TENFERRO_CUBLAS_PATH", cublas)
+    _env_default("TENFERRO_CUSOLVER_PATH", cusolver)
+    _env_default("TENFERRO_CUFFT_PATH", cufft)
+    _env_default("TENFERRO_CUTENSOR_PATH", cutensor)
+    _CUDA_SETUP[] = true
+    return _cuda_paths()
+end
+
+_first(a, b) = a === nothing ? b : a
+
+_env_default(key, value) = (value !== nothing && !haskey(ENV, key) && (ENV[key] = value); nothing)
+
+_cuda_paths() = (;
+    cudart=get(ENV, "TENFERRO_CUDART_PATH", nothing),
+    nvrtc=nothing,
+    cublas=get(ENV, "TENFERRO_CUBLAS_PATH", nothing),
+    cusolver=get(ENV, "TENFERRO_CUSOLVER_PATH", nothing),
+    cufft=get(ENV, "TENFERRO_CUFFT_PATH", nothing),
+    cutensor=get(ENV, "TENFERRO_CUTENSOR_PATH", nothing),
+)
+
 """
     Tenferro.device() -> Symbol
 
@@ -88,6 +270,7 @@ function set_device!(device::Symbol, ordinal::Integer=0)
     else
         throw(ArgumentError("device must be :cpu or :cuda, got $device"))
     end
+    code < 0 || setup_cuda!()
     RustCall.result_to_exception(RustCrate.set_device(Int32(code)))
     _NATIVE_KERNELS[] = code < 0
     return device

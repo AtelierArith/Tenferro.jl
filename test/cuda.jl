@@ -18,6 +18,9 @@ else
         x = randn(r, Float32, 4, 3)
         f(a) = sum(abs2, a)
         g_cpu = gradient(f, AutoTenferro(), x)
+        paths = Tenferro.setup_cuda!()
+        @test paths.cublas !== nothing
+        @test paths.cutensor !== nothing
         Tenferro.set_device!(:cuda)
         @test Tenferro.device() === :cuda
         g_gpu = gradient(f, AutoTenferro(), x)
