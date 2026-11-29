@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "a0f872d11595720f937d861f2d90e60e83dd6649"
+project_hash = "778b418e9dad084ffa8e530797d5f3eab41b229a"
 
 [[deps.ADTypes]]
 deps = ["PrecompileTools"]
@@ -857,10 +857,10 @@ weakdeps = ["Distributed"]
 
 [[deps.RustCall]]
 deps = ["Dates", "FileWatching", "Libdl", "RustToolChain", "SHA", "Scratch", "TOML"]
-git-tree-sha1 = "1c06657a68898b45bbba2a18fb83d471b54026ea"
+git-tree-sha1 = "8607417181307e5cefc0481da77ccab0897cda05"
 registries = "General"
 uuid = "7ac5b1a4-9e37-4f0e-9aa3-3305a66bfb1c"
-version = "0.10.5"
+version = "0.10.7"
 
     [deps.RustCall.extensions]
     RustCallPyO3HostExt = "PythonCall"
