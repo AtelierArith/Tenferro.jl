@@ -11,6 +11,7 @@ if !CUDA_TESTS
     @info "CUDA tests skipped (set TENFERRO_TEST_CUDA=1 on a CUDA host)"
 else
     @testset "CUDA backend" begin
+        Tenferro.set_device!(:cpu)
         r = Xoshiro(11)
 
         # Elementwise gradient: host arrays go in, host gradients come out.
