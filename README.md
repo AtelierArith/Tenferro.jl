@@ -91,6 +91,44 @@ Medians for one MNIST training step (`TenferroLux.withgradient`, batch 128, Floa
 
 See the [performance guide](docs/src/performance.md) for micro benchmarks and the cost of each call.
 
+## CUDA
+
+The eager backend can run on an NVIDIA GPU. Select the device before creating any
+tensor, either with the environment variable or from Julia:
+
+```sh
+TENFERRO_DEVICE=cuda julia --project   # cuda:N selects a device by ordinal
+```
+
+```julia
+using Tenferro
+Tenferro.set_device!(:cuda)      # or set_device!(:cuda, 1)
+Tenferro.device()                # :cuda
+Tenferro.cuda_device_count()     # devices reported by the driver
+Tenferro.set_device!(:cpu)       # back to the CPU
+```
+
+The engine uses tenferro-rs's CUDA backend (CUDA 12.6.2 or later, cuBLAS,
+cuSOLVER, cuFFT and cuTENSOR 2.x). They are loaded at run time; point the
+loader at non-standard installations with `TENFERRO_CUTENSOR_PATH`,
+`TENFERRO_CUBLAS_PATH`, `TENFERRO_CUSOLVER_PATH` and `TENFERRO_CUFFT_PATH`
+(and `LD_LIBRARY_PATH`). `Tenferro.cuda_available()` probes the driver without
+opening an engine.
+
+Eager tensors are uploaded when a leaf is created from a Julia array and
+values or gradients are downloaded when they are read back with `Array` (or a
+scalar's `[]`). Parameters therefore cross the PCIe bus once per call; a
+GPU-resident parameter workspace is not implemented yet. Float32 is the
+practical choice (the RTX 3060, for example, runs Float64 at 1/64 of its
+Float32 rate).
+
+The bridge's fused dense, cross-entropy and sliding-window kernels are
+CPU-only. On CUDA the same operations are composed from core operations
+(`dot_general`, slicing, reductions, elementwise broadcasts), so they stay
+differentiable; `Tenferro.dense` and `Tenferro.logitcrossentropy` dispatch to
+those compositions automatically. `AutoTenferroTraced()` is not supported on
+CUDA yet and throws an `ArgumentError`.
+
 ## Tensor types
 
 Detailed axis, dtype, domain, ownership, and factorization contracts are in the

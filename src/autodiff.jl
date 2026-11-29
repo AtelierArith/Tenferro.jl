@@ -12,7 +12,9 @@ DI.inplace_support(::_Backend) = DI.InPlaceNotSupported()
 # Input trees -------------------------------------------------------------------
 
 _new_context(::AutoTenferro) = EagerContext()
-_new_context(::AutoTenferroTraced) = TracedContext()
+_new_context(::AutoTenferroTraced) =
+    _native_kernels() ? TracedContext() :
+    throw(ArgumentError("AutoTenferroTraced is not supported with the CUDA backend; use AutoTenferro()"))
 _input_tensor(ctx::EagerContext, x::ADArray) = EagerTensor(ctx, x)
 _input_tensor(ctx::TracedContext, x::ADArray) = TracedTensor(ctx, x)
 

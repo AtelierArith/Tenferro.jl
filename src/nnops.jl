@@ -26,7 +26,34 @@ _B.broadcasted(::typeof(identity), a::Union{_ADTensor,EagerScalar}) = a
 
 # Activation kernels -------------------------------------------------------------
 
+# The native activation kernels are CPU-only. CUDA composes the same functions from
+# core broadcasts; the derivative at relu's kink is 0 either way.
+function _generic_activation(a::_FloatTensor, code)
+    T = eltype(a)
+    if code == 0            # sigmoid
+        return _B.broadcasted(/, one(T), _B.broadcasted(+, one(T), _B.broadcasted(exp, _B.broadcasted(-, a))))
+    elseif code == 1        # silu
+        return _B.broadcasted(*, a, _generic_activation(a, 0))
+    elseif code == 2        # softplus: max(x, 0) + log1p(exp(-|x|))
+        shifted = _B.broadcasted(+, _B.broadcasted(max, a, zero(T)),
+                                 _B.broadcasted(log1p, _B.broadcasted(exp, _B.broadcasted(-, _B.broadcasted(abs, a)))))
+        return shifted
+    elseif code == 4        # gelu_tanh
+        λ = convert(T, 0.7978845608028654)   # sqrt(2 / π)
+        α = convert(T, 0.044715)
+        inner = _B.broadcasted(*, λ, _B.broadcasted(+, a, _B.broadcasted(*, α, _B.broadcasted(^, a, 3))))
+        return _B.broadcasted(*, convert(T, 0.5),
+                              _B.broadcasted(*, a, _B.broadcasted(+, one(T), _B.broadcasted(tanh, inner))))
+    elseif code == 5        # relu
+        return _select(_B.broadcasted(>, a, zero(T)), a, zero(T))
+    elseif code == 3        # gelu_erf needs `erf`, which only the SpecialFunctions extension provides
+        throw(ArgumentError("gelu_erf is not available on CUDA; use gelu_tanh or load SpecialFunctions"))
+    end
+    throw(ArgumentError("unknown activation code $code"))
+end
+
 function _activation(a::_FloatTensor, code)
+    _native_kernels() || return _generic_activation(a, code)
     id = _bridge(a, RustCrate.activation, RustCrate.traced_activation, UInt(a.id), Int32(code))
     _wrap(a, eltype(a), id, a.dims)
 end

@@ -603,7 +603,7 @@ impl EagerGraph {
             let seed = match seed {
                 Some(seed) => seed,
                 None => {
-                    unit = ctx.constant_from(unit_tensor(y.dtype())?)?;
+                    unit = leaf_from(ctx, unit_tensor(y.dtype())?, false)?;
                     &unit
                 }
             };
