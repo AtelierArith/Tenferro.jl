@@ -122,8 +122,8 @@ GPU-resident parameter workspace is not implemented yet. Float32 is the
 practical choice (the RTX 3060, for example, runs Float64 at 1/64 of its
 Float32 rate).
 
-The bridge's fused dense, cross-entropy and sliding-window kernels are
-CPU-only. On CUDA the same operations are composed from core operations
+The bridge's fused dense, cross-entropy, activation and sliding-window kernels
+are CPU-only. On CUDA the same operations are composed from core operations
 (`dot_general`, slicing, reductions, elementwise broadcasts), so they stay
 differentiable; `Tenferro.dense` and `Tenferro.logitcrossentropy` dispatch to
 those compositions automatically. `AutoTenferroTraced()` is not supported on

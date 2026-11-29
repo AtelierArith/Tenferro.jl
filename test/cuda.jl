@@ -1,4 +1,4 @@
-using Test, Random, Statistics, Tenferro, NNlib
+using Test, Random, Statistics, Tenferro, NNlib, SpecialFunctions
 using DifferentiationInterface
 using Tenferro: AutoTenferro, AutoTenferroTraced
 
@@ -21,6 +21,12 @@ else
         @test Tenferro.device() === :cuda
         g_gpu = gradient(f, AutoTenferro(), x)
         @test g_gpu ≈ g_cpu rtol = 1e-5
+
+        # gelu_erf is composed from the core erf op (SpecialFunctions extension).
+        ge(a) = sum(NNlib.gelu_erf.(a))
+        ge_cpu = gradient(ge, AutoTenferro(), x)
+        ge_gpu = gradient(ge, AutoTenferro(), x)
+        @test ge_gpu ≈ ge_cpu rtol = 1e-5
 
         # Fused dense + logit cross-entropy use their generic compositions on CUDA.
         W = randn(r, Float32, 5, 4)

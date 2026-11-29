@@ -26,6 +26,11 @@ _B.broadcasted(::typeof(identity), a::Union{_ADTensor,EagerScalar}) = a
 
 # Activation kernels -------------------------------------------------------------
 
+# `erf` is provided by the SpecialFunctions extension (a core `erf` op). The generic
+# gelu_erf path needs it; the native CPU kernel does not.
+_erf(a::_ADTensor) =
+    throw(ArgumentError("gelu_erf needs SpecialFunctions on CUDA; load SpecialFunctions to enable erf"))
+
 # The native activation kernels are CPU-only. CUDA composes the same functions from
 # core broadcasts; the derivative at relu's kink is 0 either way.
 function _generic_activation(a::_FloatTensor, code)
@@ -38,6 +43,10 @@ function _generic_activation(a::_FloatTensor, code)
         shifted = _B.broadcasted(+, _B.broadcasted(max, a, zero(T)),
                                  _B.broadcasted(log1p, _B.broadcasted(exp, _B.broadcasted(-, _B.broadcasted(abs, a)))))
         return shifted
+    elseif code == 3        # gelu_erf (needs the SpecialFunctions extension on CUDA)
+        z = _B.broadcasted(/, a, convert(T, sqrt(2.0)))
+        return _B.broadcasted(*, convert(T, 0.5),
+                              _B.broadcasted(*, a, _B.broadcasted(+, one(T), _erf(z))))
     elseif code == 4        # gelu_tanh
         λ = convert(T, 0.7978845608028654)   # sqrt(2 / π)
         α = convert(T, 0.044715)
@@ -46,8 +55,6 @@ function _generic_activation(a::_FloatTensor, code)
                               _B.broadcasted(*, a, _B.broadcasted(+, one(T), _B.broadcasted(tanh, inner))))
     elseif code == 5        # relu
         return _select(_B.broadcasted(>, a, zero(T)), a, zero(T))
-    elseif code == 3        # gelu_erf needs `erf`, which only the SpecialFunctions extension provides
-        throw(ArgumentError("gelu_erf is not available on CUDA; use gelu_tanh or load SpecialFunctions"))
     end
     throw(ArgumentError("unknown activation code $code"))
 end
