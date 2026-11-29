@@ -26,7 +26,10 @@ end
     for T in types
         # RustCall (>= 0.10.7) folds the whole check to `nothing`; Tenferro adds no method.
         @test which(RustCall.ffi_check_by_value_signature, Tuple{Type{T},Type{plain}}).module === RustCall
-        @test only(Base.return_types(RustCall.ffi_check_by_value_signature, (Type{T}, Type{plain}))) === Nothing
+        # The check compiles to a bare `return nothing`: no registry read is left at run time.
+        ci, rt = only(code_typed(RustCall.ffi_check_by_value_signature, (Type{T}, Type{plain})))
+        @test rt === Nothing
+        @test length(ci.code) == 1 && ci.code[1] == Core.ReturnNode(nothing)
         @test RustCall.ffi_check_by_value_signature(T, plain) === nothing
     end
     # An unregistered aggregate argument is still refused.
