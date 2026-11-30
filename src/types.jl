@@ -46,6 +46,29 @@ function EagerTensor(ctx::EagerContext, x::AbstractArray{T,N}) where {T<:TensorE
     return EagerTensor{T,N,typeof(ctx.graph)}(ctx.graph, id, size(x))
 end
 
+# A contiguous GPU array goes straight to the device (D2D); anything else falls
+# back to the host copy of the generic method.
+function EagerTensor(ctx::EagerContext, x::AbstractGPUArray{T,N}) where {T<:TensorElement,N}
+    if device() === :cuda && _is_contiguous_array(x)
+        buffer = _device_buffer(x)
+        if buffer !== nothing
+            id = try
+                RustCall.result_to_exception(
+                    _rust_call(ctx.graph, RustCrate.input_device_array, UInt64(buffer[1]), _dims(x), _typed_kind(T))
+                )
+            catch
+                -1
+            end
+            if id >= 0
+                _D2D_INPUTS[] += 1
+                return EagerTensor{T,N,typeof(ctx.graph)}(ctx.graph, id, size(x))
+            end
+        end
+    end
+    _HOST_FALLBACKS[] += 1
+    return EagerTensor(ctx, Array(x))
+end
+
 """
     EagerScalar{T}
 

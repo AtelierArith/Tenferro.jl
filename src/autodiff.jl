@@ -54,6 +54,7 @@ function _select_device(backend::_Backend, x, contexts)
 end
 
 # Return a gradient leaf as the same array type as its input (`CuArray` in, `CuArray` out).
+_match_inputs(x::AbstractGPUArray, g::AbstractGPUArray) = g
 _match_inputs(x::AbstractGPUArray, g::AbstractArray) = copyto!(similar(x, eltype(g), size(g)), g)
 _match_inputs(x::AbstractArray, g) = g
 _match_inputs(x::Tuple, g::Tuple) = map(_match_inputs, x, g)
@@ -113,19 +114,61 @@ _evaluate(::EagerContext, nodes) = nothing
 _evaluate(ctx::TracedContext, nodes) =
     RustCall.result_to_exception(_rust_call(ctx.graph, RustCrate.traced_evaluate, UInt.(nodes)))
 
+# A zero gradient in the array type of the input leaf.
+_zero_gradient(orig::AbstractGPUArray, ::Type{T}, dims) where {T} =
+    fill!(similar(orig, T, dims), zero(T))
+_zero_gradient(orig, ::Type{T}, dims) where {T} = zeros(T, dims)
+
+# Copy a device gradient straight into a contiguous GPU array (D2D), or report that
+# the caller should fall back to the host readback.
+function _copy_gradient_to_device(ctx::EagerContext, id, out::AbstractGPUArray)
+    (device() === :cuda && _is_contiguous_array(out)) || return false
+    buffer = _device_buffer(out)
+    buffer === nothing && return false
+    try
+        RustCall.result_to_exception(
+            _rust_call(ctx.graph, RustCrate.copy_gradient_to_device, UInt(id), UInt64(buffer[1]), _typed_kind(eltype(out)))
+        )
+        return true
+    catch
+        return false
+    end
+end
+_copy_gradient_to_device(::TracedContext, id, out::AbstractGPUArray) = false
+
 # Reverse-mode derivatives of `output` with respect to every tensor leaf of `inputs`, from
-# one reverse pass; the result keeps the structure of `inputs`.
-function _reverse(ctx, output, inputs, seed, want_value::Bool)
+# one reverse pass; the result keeps the structure of `inputs`. `dest` is the original
+# input tree: a GPU-array leaf receives its gradient directly on the device.
+function _reverse(ctx, output, inputs, seed, want_value::Bool, dest=nothing)
     leaves = _tensor_leaves(inputs)
+    dest_leaves = dest === nothing ? nothing : _array_leaves(dest)
     ids = zeros(Int64, length(leaves))
     isempty(leaves) || _reverse_ids!(ids, ctx, output, leaves, seed)
     all(id -> id >= 0 || id == -2, ids) || error("tenferro-rs reverse-mode derivative failed")
     _evaluate(ctx, [want_value ? [output.id] : Int64[]; filter(>=(0), ids)])
     grads = Dict{Int64,Any}()
-    for (leaf, id) in zip(leaves, ids)
-        grads[leaf.id] = id == -2 ? zeros(eltype(leaf), leaf.dims) : _gradient_array(ctx, eltype(leaf), id, leaf.dims)
+    for (i, (leaf, id)) in enumerate(zip(leaves, ids))
+        orig = dest_leaves !== nothing && i <= length(dest_leaves) ? dest_leaves[i] : nothing
+        if id == -2
+            grads[leaf.id] = _zero_gradient(orig, eltype(leaf), leaf.dims)
+        elseif orig isa AbstractGPUArray && eltype(orig) === eltype(leaf)
+            out = try
+                similar(orig, eltype(leaf), leaf.dims)
+            catch
+                nothing
+            end
+            if out !== nothing && _copy_gradient_to_device(ctx, id, out)
+                _D2D_GRADIENTS[] += 1
+                grads[leaf.id] = out
+            else
+                _HOST_FALLBACKS[] += 1
+                grads[leaf.id] = _gradient_array(ctx, eltype(leaf), id, leaf.dims)
+            end
+        else
+            grads[leaf.id] = _gradient_array(ctx, eltype(leaf), id, leaf.dims)
+        end
     end
-    return _tree_map(input -> grads[input.id]::Array{eltype(input),length(input.dims)}, inputs)
+    return _tree_map(input -> grads[input.id], inputs)
 end
 
 _gradient_array(ctx::EagerContext, ::Type{T}, id, dims) where {T} = _read_array(T, dims) do out
@@ -154,7 +197,7 @@ function _gradient(backend::_Backend, f::F, x, contexts, want_value::Bool) where
             grads, value = _reverse(ctx, Base.Broadcast.broadcasted(*, output, s), (inputs, s), seed, false)
             return value[], grads
         end
-        grads = _reverse(ctx, output, inputs, seed, want_value)
+        grads = _reverse(ctx, output, inputs, seed, want_value, x)
         return (want_value ? _value(output) : nothing), _match_inputs(x, grads)
     end
 end
@@ -175,7 +218,7 @@ _check_seed(output, seed) = throw(ArgumentError("seed must be a supported array 
 function _pullback(backend::_Backend, f::F, x, seeds::Tuple, contexts, want_value::Bool) where {F}
     _record(backend, f, x, contexts) do ctx, inputs, output
         grads = map(seeds) do seed
-            _reverse(ctx, output, inputs, _seed(ctx, _check_seed(output, seed)), want_value)
+            _reverse(ctx, output, inputs, _seed(ctx, _check_seed(output, seed)), want_value, x)
         end
         return (want_value ? _value(output) : nothing), map(g -> _match_inputs(x, g), grads)
     end

@@ -420,6 +420,56 @@ function _eager_constant(graph, b::AbstractArray{T,N}) where {T<:TensorElement,N
     id = RustCall.result_to_exception(_rust_call(graph, RustCrate.constant_array, _bytes(b), _dims(b), _typed_kind(T)))
     return EagerTensor{T,N,typeof(graph)}(graph, id, size(b))
 end
+
+function _eager_constant(graph, b::AbstractGPUArray{T,N}) where {T<:TensorElement,N}
+    if device() === :cuda && _is_contiguous_array(b)
+        buffer = _device_buffer(b)
+        if buffer !== nothing
+            id = try
+                RustCall.result_to_exception(
+                    _rust_call(graph, RustCrate.constant_device_array, UInt64(buffer[1]), _dims(b), _typed_kind(T))
+                )
+            catch
+                -1
+            end
+            if id >= 0
+                _D2D_INPUTS[] += 1
+                return EagerTensor{T,N,typeof(graph)}(graph, id, size(b))
+            end
+        end
+    end
+    _HOST_FALLBACKS[] += 1
+    return _eager_constant(graph, Array(b))
+end
+"""
+    Tenferro.copy_to_device!(t::EagerTensor, dest::AbstractGPUArray) -> Bool
+
+Copy the tensor's value into a contiguous GPU array on the device. Returns `false`
+when the copy is unavailable (CPU device, non-contiguous destination, or a traced
+tensor), so the caller can fall back to a host materialization.
+"""
+function copy_to_device!(t::EagerTensor, dest::AbstractGPUArray)
+    (device() === :cuda && _is_contiguous_array(dest)) || return false
+    buffer = _device_buffer(dest)
+    buffer === nothing && return false
+    try
+        RustCall.result_to_exception(
+            _rust_call(
+                t.graph,
+                RustCrate.copy_array_to_device,
+                UInt(t.id),
+                UInt64(buffer[1]),
+                _typed_kind(eltype(dest)),
+            )
+        )
+        _D2D_OUTPUTS[] += 1
+        return true
+    catch
+        return false
+    end
+end
+copy_to_device!(::TracedTensor, ::AbstractGPUArray) = false
+
 _constant_tensor(a::EagerTensor, b::AbstractArray{T}) where {T<:TensorElement} = _eager_constant(a.graph, b)
 _constant_tensor(a::TracedTensor, b::AbstractArray{T}) where {T<:TensorElement} = TracedTensor(TracedContext(a.graph), b)
 for op in (:+, :-, :*, :/, :^, :rem, :max, :min)

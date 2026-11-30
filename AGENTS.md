@@ -57,6 +57,9 @@ new Tenferro checkout in a downstream project, run `Pkg.resolve()` so extensions
 - Leaves are uploaded when created from a host array; values and gradients are downloaded on
   read. `AbstractGPUArray` leaves are accepted, auto-select CUDA when the device was not chosen
   explicitly, and gradients are returned in the input's array type (`similar` + `copyto!`).
+  Contiguous CUDA arrays use the device-to-device path in `deps/rust` (`raw::alloc_output` +
+  `copy_bytes`); non-contiguous views fall back to the host. `Tenferro.transfer_stats()` counts
+  the paths. Zero-copy borrowing of a CUDA.jl allocation still needs a tenferro-rs API.
   Keep the `Array` fast paths allocation-free for host inputs.
 - The fused dense, cross-entropy, activation and sliding-window kernels are CPU-only.
   `_native_kernels()` gates them; on CUDA the same operations are composed from core ops.

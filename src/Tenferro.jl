@@ -12,7 +12,8 @@ using ADTypes: AbstractADType
 import DifferentiationInterface
 
 public stopgrad, constant, context, DifferentiableElement, num_threads, set_num_threads, dense, logitcrossentropy,
-    device, set_device!, setup_cuda!, cuda_available, cuda_device_count
+    device, set_device!, setup_cuda!, cuda_available, cuda_device_count,
+    transfer_stats, reset_transfer_stats!, copy_to_device!
 
 export TypedTensor, AutoTenferro, EagerContext, EagerTensor, EagerScalar, AutoTenferroTraced, TracedContext, TracedTensor
 

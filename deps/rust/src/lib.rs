@@ -50,6 +50,66 @@ fn leaf_from(
     }
 }
 
+/// Run `f` in the CUDA engine's raw scope.
+fn cuda_raw<R>(
+    engine: &mut dyn tenferro_tensor::Engine,
+    op: &'static str,
+    f: impl FnOnce(&mut tenferro_gpu::cuda::raw::Session<'_>) -> tenferro_tensor::Result<R>,
+) -> FfiResult<R> {
+    let result = tenferro_gpu::cuda::raw::with_cuda_engine(engine, |cuda| cuda.with_raw(op, f))
+        .ok_or_else(|| "the selected engine is not a CUDA engine".to_string())?;
+    result.map_err(|error| error.to_string().into())
+}
+
+/// Barrier between CUDA.jl and the tenferro runtime. Both use the primary context;
+/// a device-wide synchronize makes CUDA.jl's queued writes visible before the copy
+/// and the copy visible before CUDA.jl reads the destination.
+fn cuda_context_sync() {
+    unsafe {
+        tenferro_gpu::cuda::cudarc::driver::sys::cuCtxSynchronize();
+    }
+}
+
+/// Copy a CUDA.jl allocation (`data`, `shape` × `kind`) into a fresh device tensor
+/// of the selected runtime, on the GPU: no host round trip.
+fn device_tensor(shape: &[usize], kind: i32, data: u64) -> FfiResult<Tensor> {
+    if !(0..=6).contains(&kind) {
+        return Err("unsupported element type".into());
+    }
+    engine::with_backend(|be| {
+        let exec = be.as_tensor_engine();
+        cuda_raw(exec, "tenferro device input", |session| {
+            macro_rules! make {
+                ($t:ty) => {{
+                    let typed = session.alloc_output::<$t>(shape)?;
+                    let dst = session.tensor_mut(&typed)?;
+                    cuda_context_sync();
+                    unsafe {
+                        session.copy_bytes(
+                            dst.raw_ptr(),
+                            data as usize as *const std::ffi::c_void,
+                            dst.byte_len(),
+                            "tenferro device input",
+                        )?;
+                    }
+                    cuda_context_sync();
+                    Ok(Tensor::from_typed(typed))
+                }};
+            }
+            match kind {
+                0 => make!(f32),
+                1 => make!(f64),
+                2 => make!(i32),
+                3 => make!(i64),
+                4 => make!(num_complex::Complex32),
+                5 => make!(num_complex::Complex64),
+                6 => make!(bool),
+                _ => unreachable!(),
+            }
+        })
+    })
+}
+
 /// Select the process-wide backend: `-1` is the CPU, `0` and above are CUDA
 /// device ordinals. The engine is opened eagerly, so an unavailable device or
 /// driver is reported here.
@@ -498,6 +558,79 @@ impl EagerGraph {
         Ok(self.push(value))
     }
 
+    /// Copy a device tensor into a contiguous CUDA array at `destination`.
+fn copy_tensor_to_device(tensor: &Tensor, destination: u64, kind: i32) -> FfiResult<()> {
+    let matches = matches!(
+        (kind, tensor.dtype()),
+        (0, tenferro_tensor::DType::F32)
+            | (1, tenferro_tensor::DType::F64)
+            | (2, tenferro_tensor::DType::I32)
+            | (3, tenferro_tensor::DType::I64)
+            | (4, tenferro_tensor::DType::C32)
+            | (5, tenferro_tensor::DType::C64)
+            | (6, tenferro_tensor::DType::Bool)
+    );
+    if !matches {
+        return Err("tensor element type mismatch".into());
+    }
+    engine::with_backend(|be| {
+        let exec = be.as_tensor_engine();
+        cuda_raw(exec, "tenferro tensor to device", |session| {
+            macro_rules! copy {
+                ($t:ty) => {{
+                    let typed = tensor.as_typed::<$t>().expect("dtype checked");
+                    let src = session.tensor(typed)?;
+                    cuda_context_sync();
+                    unsafe {
+                        session.copy_bytes(
+                            destination as usize as *mut std::ffi::c_void,
+                            src.raw_ptr(),
+                            src.byte_len(),
+                            "tenferro tensor to device",
+                        )?;
+                    }
+                    cuda_context_sync();
+                    Ok(())
+                }};
+            }
+            match kind {
+                0 => copy!(f32),
+                1 => copy!(f64),
+                2 => copy!(i32),
+                3 => copy!(i64),
+                4 => copy!(num_complex::Complex32),
+                5 => copy!(num_complex::Complex64),
+                6 => copy!(bool),
+                _ => unreachable!(),
+            }
+        })
+    })
+}
+
+/// Like `input_array`, but `data` is a device pointer to a contiguous CUDA array.
+    #[julia]
+    pub fn input_device_array(&mut self, data: u64, shape: &[usize], kind: i32) -> Result<i64, String> {
+        let result = (|| -> FfiResult<EagerTensor> {
+            let ctx = self.ctx.as_ref().ok_or_else(|| self.init_error.as_str())?;
+            let tensor = device_tensor(shape, kind, data)?;
+            leaf_from(ctx, tensor, matches!(kind, 0 | 1 | 4 | 5))
+        })();
+        let value = result.map_err(|err| err.to_string())?;
+        Ok(self.push(value))
+    }
+
+    /// Like `constant_array`, but `data` is a device pointer to a contiguous CUDA array.
+    #[julia]
+    pub fn constant_device_array(&mut self, data: u64, shape: &[usize], kind: i32) -> Result<i64, String> {
+        let result = (|| -> FfiResult<EagerTensor> {
+            let ctx = self.ctx.as_ref().ok_or_else(|| self.init_error.as_str())?;
+            let tensor = device_tensor(shape, kind, data)?;
+            leaf_from(ctx, tensor, false)
+        })();
+        let value = result.map_err(|err| err.to_string())?;
+        Ok(self.push(value))
+    }
+
     #[julia]
     pub fn copy_array(
         &self,
@@ -649,6 +782,37 @@ impl EagerGraph {
                     copy_tensor(&value, out, kind)
                 }
             }
+        })();
+        result.map(|_| 0).map_err(|err| err.to_string())
+    }
+
+    /// Copy a gradient into a contiguous CUDA array at `destination` (device pointer).
+    ///
+    /// This is the device-to-device counterpart of `copy_gradient`: unlike the host
+    /// readback it does not allocate or transfer through the CPU.
+    #[julia]
+    pub fn copy_gradient_to_device(&self, id: usize, destination: u64, kind: i32) -> Result<i32, String> {
+        let result = (|| -> FfiResult<()> {
+            let ctx = self.ctx.as_ref().ok_or_else(|| self.init_error.as_str())?;
+            let tensor = match self.grads.get(id).ok_or("invalid gradient")? {
+                GradEntry::Slot(grad) => engine::with_backend(|be| -> FfiResult<Tensor> {
+                    Ok(grad.to_tensor(be.as_tensor_engine())?)
+                })?,
+                GradEntry::Node(node) => eager_session(ctx, |s| s.duplicate_value(node))?,
+            };
+            Self::copy_tensor_to_device(&tensor, destination, kind)
+        })();
+        result.map(|_| 0).map_err(|err| err.to_string())
+    }
+
+    /// Copy a graph value (for example a returned state) into a contiguous CUDA array.
+    #[julia]
+    pub fn copy_array_to_device(&self, node: usize, destination: u64, kind: i32) -> Result<i32, String> {
+        let result = (|| -> FfiResult<()> {
+            let ctx = self.ctx.as_ref().ok_or_else(|| self.init_error.as_str())?;
+            let node = self.nodes.get(node).ok_or("invalid node")?;
+            let tensor = eager_session(ctx, |s| s.duplicate_value(node))?;
+            Self::copy_tensor_to_device(&tensor, destination, kind)
         })();
         result.map(|_| 0).map_err(|err| err.to_string())
     }

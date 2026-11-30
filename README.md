@@ -142,17 +142,22 @@ Tenferro needs it once. Projects that load Tenferro first do not need it.
 
 Eager tensors are uploaded when a leaf is created from a Julia array and
 values or gradients are downloaded when they are read back with `Array` (or a
-scalar's `[]`). Parameters therefore cross the PCIe bus once per call; a
-GPU-resident parameter workspace is not implemented yet. Float32 is the
-practical choice (the RTX 3060, for example, runs Float64 at 1/64 of its
-Float32 rate).
+scalar's `[]`). Host parameters therefore cross the PCIe bus once per call; a
+GPU-resident parameter workspace (no device-to-device copy either) is not
+implemented yet. Float32 is the practical choice (the RTX 3060, for example,
+runs Float64 at 1/64 of its Float32 rate).
 
 `AbstractGPUArray` inputs (for example, CUDA.jl's `CuArray`) are accepted and
-select the CUDA backend automatically when no device was chosen explicitly;
-gradients come back in the input's array type. Load Tenferro before CUDA.jl, or
-disable CUDA.jl's bundled driver with the `CUDA_Driver_jll` preference above;
-otherwise the device probe fails (Tenferro warns with the exact commands when it
-sees CUDA.jl already loaded).
+select the CUDA backend automatically when no device was chosen explicitly.
+A contiguous CUDA array goes straight to a tenferro device tensor
+(`cuMemcpyDtoD`), and gradients and tensor-valued states are copied back the same
+way, so no host round trip is involved; non-contiguous views and other GPU
+backends fall back to the host path. `Tenferro.transfer_stats()` reports the
+device/host counts. Load Tenferro before CUDA.jl, or disable CUDA.jl's bundled
+driver with the `CUDA_Driver_jll` preference above; otherwise the device probe
+fails (Tenferro warns with the exact commands when it sees CUDA.jl already
+loaded). Borrowing the CUDA.jl allocation without any copy still needs an
+upstream borrowed-buffer API.
 
 The bridge's fused dense, cross-entropy, activation and sliding-window kernels
 are CPU-only. On CUDA the same operations are composed from core operations

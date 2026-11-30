@@ -7,6 +7,63 @@ _dense_vector(x::AbstractArray) = vec(Array(x))
 _bytes(x::AbstractArray) = reinterpret(UInt8, _dense_vector(x))
 _dims(x::AbstractArray) = UInt[size(x)...]
 
+# Device-to-device transfer counters, for tests and benchmarks. A GPU array that
+# cannot use the device path increments `host_fallbacks`.
+const _D2D_INPUTS = Ref(0)
+const _D2D_GRADIENTS = Ref(0)
+const _D2D_OUTPUTS = Ref(0)
+const _HOST_FALLBACKS = Ref(0)
+
+"""
+    Tenferro.transfer_stats() -> NamedTuple
+
+Counts of the GPU transfer paths since the last [`Tenferro.reset_transfer_stats!`](@ref):
+`device_inputs` (CUDA array → device tensor), `device_gradients` (device gradient →
+CUDA array), `device_outputs` (other device tensor → CUDA array, such as states), and
+`host_fallbacks` (a GPU array that had to go through the host).
+"""
+transfer_stats() = (;
+    device_inputs=_D2D_INPUTS[],
+    device_gradients=_D2D_GRADIENTS[],
+    device_outputs=_D2D_OUTPUTS[],
+    host_fallbacks=_HOST_FALLBACKS[],
+)
+
+"""
+    Tenferro.reset_transfer_stats!()
+
+Reset the counters returned by [`Tenferro.transfer_stats`](@ref).
+"""
+function reset_transfer_stats!()
+    _D2D_INPUTS[] = 0
+    _D2D_GRADIENTS[] = 0
+    _D2D_OUTPUTS[] = 0
+    _HOST_FALLBACKS[] = 0
+    return nothing
+end
+
+
+# Device pointer and byte length of a contiguous GPU array, or `nothing`.
+function _device_buffer(x::AbstractGPUArray)
+    try
+        p = pointer(x)
+        p === nothing && return nothing
+        return (UInt(p), length(x) * sizeof(eltype(x)))
+    catch
+        return nothing
+    end
+end
+
+# Column-major contiguous without gaps (the device copy assumes this layout).
+function _is_contiguous_array(x)
+    expected = 1
+    for (dim, stride) in enumerate(strides(x))
+        stride == expected || return false
+        expected *= size(x, dim)
+    end
+    return true
+end
+
 # A new array filled by `f(bytes)`. Every bridge writer (`encode` on the Rust side) checks the
 # length and overwrites the whole buffer, or fails before the array is returned, so the array
 # is not initialized first (zeroing it cost about 15–20 µs of an MNIST MLP step).
