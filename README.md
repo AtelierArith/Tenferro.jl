@@ -4,8 +4,9 @@ Tenferro.jl is an experimental Julia interface to [tenferro-rs](https://github.c
 
 The bundled tenferro-rs submodule is pinned to the 0.12.0 release commit
 (`d48982d3`, tagged `v0.12.0`). The Rust bridge uses the 0.12 one-call-grammar
-APIs, its semantic-program AD APIs, and the single faer-backed CPU dependency
-stack (`threadteam` 0.5).
+APIs and its semantic-program AD APIs. It builds the faer-backed CPU stack
+(`threadteam` 0.5) and the CUDA backend (`tenferro-gpu`); CUDA libraries are
+loaded at run time and are not needed for CPU use.
 
 ## Setup
 
@@ -68,7 +69,7 @@ Use `Tenferro.stopgrad(x)` (or `ChainRulesCore.ignore_derivatives(x)`) to block 
 
 Seeds and tangents must match the corresponding value's shape and element type. Complex cotangents use the real Hermitian inner-product convention; a complex scalar gradient is a VJP with seed `one(eltype(output))`. See the [autodiff guide](docs/src/autodiff.md) for details.
 
-Supported differentiable inputs are CPU arrays of `Float32`, `Float64`, `ComplexF32`, and `ComplexF64`. Supported operations include arithmetic broadcast, comparisons and `ifelse` selection, elementwise mathematical functions, reductions (including `var`/`std`), shape, concatenation, slicing and integer-vector indexing operations, and selected linear algebra. See the [autodiff guide](docs/src/autodiff.md) for the current list and limitations.
+Supported differentiable inputs are arrays of `Float32`, `Float64`, `ComplexF32`, and `ComplexF64` on the CPU. On CUDA, `AbstractGPUArray` inputs (for example `CuArray`) are accepted and transferred through the host; see the CUDA section. Supported operations include arithmetic broadcast, comparisons and `ifelse` selection, elementwise mathematical functions, reductions (including `var`/`std`), shape, concatenation, slicing and integer-vector indexing operations, and selected linear algebra. See the [autodiff guide](docs/src/autodiff.md) for the current list and limitations.
 
 Element types are converted with broadcasting, as in `Float32.(x)` or `Float64.(x .> 0)` (differentiable between floating-point and complex types). Conversions follow Julia: `Int64.(x)` and `Bool.(x)` throw `InexactError` on an eager tensor whose values are not exactly representable, and are rejected with an `ArgumentError` on a traced tensor; use `trunc.(Int64, x)`, `round.(Int64, x)` (ties to even), `floor.(Int64, x)`, `ceil.(Int64, x)` or `x .!= 0` instead. `trunc.`, `floor.`, `ceil.` and `round.` also round floating-point tensors, with a zero derivative. Inside a differentiated function, `Tenferro.constant(x, array)` creates a constant tensor in the context of `x` (`Tenferro.context(x)` returns that context), and plain arrays can be mixed with tensors in arithmetic and in `cat`/`hcat`/`vcat`. `vec`, `repeat`, `sum(f, x; dims)`-style mapped reductions, `count`/`any`/`all` and sums of `Bool` tensors, n-ary `max.`/`min.`/`+`/`*`, and `muladd.`/`fma.` are also supported.
 
@@ -134,7 +135,10 @@ Pkg.set_preferences!("CUDA_Driver_jll", "compat" => false)
 ```
 
 Two drivers in one process (the bundled one and the system one) break tenferro's
-driver probe, so the preference keeps CUDA.jl on the system driver.
+driver probe, so the preference keeps CUDA.jl on the system driver. **This is a
+one-time setting per project**: it is stored in the project's
+`LocalPreferences.toml`, not globally, so each project that loads CUDA.jl before
+Tenferro needs it once. Projects that load Tenferro first do not need it.
 
 Eager tensors are uploaded when a leaf is created from a Julia array and
 values or gradients are downloaded when they are read back with `Array` (or a
@@ -223,7 +227,11 @@ Loading Functors.jl activates `TenferroFunctorsExt`, which declares `EagerTensor
 
 ## Tests and documentation
 
-Run the test suite with `julia --project -e 'using Pkg; Pkg.test(; test_args=["--jobs=2"])'`. Tests use ParallelTestRunner, Aqua, JET, FiniteDiff, NNlib, and Functors.
+Run the test suite with `julia --project -e 'using Pkg; Pkg.test(; test_args=["--jobs=2"])'`. Tests use ParallelTestRunner, Aqua, JET, FiniteDiff, NNlib, and Functors. The opt-in CUDA tests need the libraries from the CUDA section and a device:
+
+```sh
+TENFERRO_TEST_CUDA=1 julia --project=test test/cuda.jl
+```
 
 Build the DocumenterVitepress documentation locally with:
 
