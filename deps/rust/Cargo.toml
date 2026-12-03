@@ -8,12 +8,12 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 rustcall_julia_macros = "0.7.4"
-tenferro-ad = { version = "0.12.0", path = "../../extern/tenferro-rs/crates/tenferro-ad", features = ["cuda"] }
-tenferro-linalg = { version = "0.12.0", path = "../../extern/tenferro-rs/crates/tenferro-linalg", features = ["autodiff", "cuda"] }
-tenferro-cpu = { version = "0.12.0", path = "../../extern/tenferro-rs/crates/tenferro-cpu" }
-tenferro-cpu-basic = { version = "0.12.0", path = "../../extern/tenferro-rs/crates/tenferro-cpu-basic" }
-tenferro-gpu = { version = "0.12.0", path = "../../extern/tenferro-rs/crates/tenferro-gpu", features = ["cuda"] }
-tenferro-runtime = { version = "0.12.0", path = "../../extern/tenferro-rs/crates/tenferro-runtime" }
-tenferro-tensor = { version = "0.12.0", path = "../../extern/tenferro-rs/crates/tenferro-tensor" }
+tenferro-ad = { version = "0.13.0", path = "../../extern/tenferro-rs/crates/tenferro-ad", features = ["cuda"] }
+tenferro-linalg = { version = "0.13.0", path = "../../extern/tenferro-rs/crates/tenferro-linalg", features = ["autodiff", "cuda"] }
+tenferro-cpu = { version = "0.13.0", path = "../../extern/tenferro-rs/crates/tenferro-cpu" }
+tenferro-cpu-basic = { version = "0.13.0", path = "../../extern/tenferro-rs/crates/tenferro-cpu-basic" }
+tenferro-gpu = { version = "0.13.0", path = "../../extern/tenferro-rs/crates/tenferro-gpu", features = ["cuda"] }
+tenferro-runtime = { version = "0.13.0", path = "../../extern/tenferro-rs/crates/tenferro-runtime" }
+tenferro-tensor = { version = "0.13.0", path = "../../extern/tenferro-rs/crates/tenferro-tensor" }
 
 num-complex = "0.4"
