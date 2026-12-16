@@ -239,6 +239,23 @@ pub fn cuda_device_count() -> i32 {
     tenferro_gpu::cuda::cuda_devices().map(|devices| devices.len() as i32).unwrap_or(0)
 }
 
+/// Release idle cached pages held by the open CUDA runtime's allocator.
+///
+/// A no-op when no CUDA engine has been opened. Useful when sharing a GPU
+/// process with CUDA.jl under the default VMM caching allocator (`vmm`).
+pub fn trim_cuda_pool() -> Result<(), String> {
+    let guard = ENGINE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(shared) = guard.as_ref() {
+        if let Some(slot) = shared.cuda.as_ref() {
+            slot.engine
+                .runtime()
+                .trim_pool(0)
+                .map_err(|err| err.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// Run `f` with exclusive access to the selected engine.
 pub fn with_backend<R>(f: impl FnOnce(&mut EngineRef<'_>) -> R) -> R {
     let mut guard = ENGINE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());

@@ -26,41 +26,16 @@ _B.broadcasted(::typeof(identity), a::Union{_ADTensor,EagerScalar}) = a
 
 # Activation kernels -------------------------------------------------------------
 
-# `erf` is provided by the SpecialFunctions extension (a core `erf` op). The generic
-# gelu_erf path needs it; the native CPU kernel does not.
-_erf(a::_ADTensor) =
-    throw(ArgumentError("gelu_erf needs SpecialFunctions on CUDA; load SpecialFunctions to enable erf"))
-
-# The native activation kernels are CPU-only. CUDA composes the same functions from
-# core broadcasts; the derivative at relu's kink is 0 either way.
-function _generic_activation(a::_FloatTensor, code)
-    T = eltype(a)
-    if code == 0            # sigmoid
-        return _B.broadcasted(/, one(T), _B.broadcasted(+, one(T), _B.broadcasted(exp, _B.broadcasted(-, a))))
-    elseif code == 1        # silu
-        return _B.broadcasted(*, a, _generic_activation(a, 0))
-    elseif code == 2        # softplus: max(x, 0) + log1p(exp(-|x|))
-        shifted = _B.broadcasted(+, _B.broadcasted(max, a, zero(T)),
-                                 _B.broadcasted(log1p, _B.broadcasted(exp, _B.broadcasted(-, _B.broadcasted(abs, a)))))
-        return shifted
-    elseif code == 3        # gelu_erf (needs the SpecialFunctions extension on CUDA)
-        z = _B.broadcasted(/, a, convert(T, sqrt(2.0)))
-        return _B.broadcasted(*, convert(T, 0.5),
-                              _B.broadcasted(*, a, _B.broadcasted(+, one(T), _erf(z))))
-    elseif code == 4        # gelu_tanh
-        λ = convert(T, 0.7978845608028654)   # sqrt(2 / π)
-        α = convert(T, 0.044715)
-        inner = _B.broadcasted(*, λ, _B.broadcasted(+, a, _B.broadcasted(*, α, _B.broadcasted(^, a, 3))))
-        return _B.broadcasted(*, convert(T, 0.5),
-                              _B.broadcasted(*, a, _B.broadcasted(+, one(T), _B.broadcasted(tanh, inner))))
-    elseif code == 5        # relu
+# `sigmoid`, `silu`, `softplus`, `gelu` and `gelu_tanh` run through tenferro-rs
+# on both CPU and CUDA (single-launch fused kernels on CUDA for untracked inputs,
+# overflow-free differentiable composites when tracked). Only `relu` (code 5)
+# uses the bridge's CPU-only extension kernel; CUDA composes it from `select`,
+# keeping NNlib's zero derivative at the kink.
+function _activation(a::_FloatTensor, code)
+    if code == 5 && !_native_kernels()
+        T = eltype(a)
         return _select(_B.broadcasted(>, a, zero(T)), a, zero(T))
     end
-    throw(ArgumentError("unknown activation code $code"))
-end
-
-function _activation(a::_FloatTensor, code)
-    _native_kernels() || return _generic_activation(a, code)
     id = _bridge(a, RustCrate.activation, RustCrate.traced_activation, UInt(a.id), Int32(code))
     _wrap(a, eltype(a), id, a.dims)
 end

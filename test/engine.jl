@@ -5,6 +5,8 @@ using Test, Tenferro, DifferentiationInterface
     @test Base.ispublic(Tenferro, :DifferentiableElement)
     @test Tenferro.DifferentiableElement === Union{Float32,Float64,ComplexF32,ComplexF64}
     @test Base.ispublic(Tenferro, :num_threads) && Base.ispublic(Tenferro, :set_num_threads)
+    @test Base.ispublic(Tenferro, :trim_cuda_pool!)
+    @test Tenferro.trim_cuda_pool!() === nothing
     s = sum(EagerTensor(EagerContext(), [1.0, 2.0]))
     @test s isa EagerScalar{Float64}
     @test s[] == 3.0

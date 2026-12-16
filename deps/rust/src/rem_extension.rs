@@ -69,8 +69,8 @@ define_extension_runtime! {
     runtime = RemainderRuntime,
     family_id = FAMILY,
     op_type = Remainder,
-    execute_in_session = execute_rem,
-    session_supported = supported,
+    execute_on_borrowed_engine = execute_rem,
+    borrowed_engine_supported = supported,
     backend_bound = Engine,
 }
 

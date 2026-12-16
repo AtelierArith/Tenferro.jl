@@ -347,8 +347,8 @@ define_extension_runtime! {
     runtime = DenseRuntime,
     family_id = FAMILY,
     op_type = DenseOp,
-    execute_in_session = execute_dense,
-    session_supported = supported,
+    execute_on_borrowed_engine = execute_dense,
+    borrowed_engine_supported = supported,
     backend_bound = Engine,
 }
 

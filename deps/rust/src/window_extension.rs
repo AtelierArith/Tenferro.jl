@@ -489,8 +489,8 @@ define_extension_runtime! {
     runtime = WindowRuntime,
     family_id = FAMILY,
     op_type = WindowOp,
-    execute_in_session = execute_window,
-    session_supported = supported,
+    execute_on_borrowed_engine = execute_window,
+    borrowed_engine_supported = supported,
     backend_bound = Engine,
 }
 

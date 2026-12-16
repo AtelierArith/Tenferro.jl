@@ -120,8 +120,8 @@ define_extension_runtime! {
     runtime = ReluRuntime,
     family_id = FAMILY,
     op_type = ReluOp,
-    execute_in_session = execute_relu,
-    session_supported = supported,
+    execute_on_borrowed_engine = execute_relu,
+    borrowed_engine_supported = supported,
     backend_bound = Engine,
 }
 

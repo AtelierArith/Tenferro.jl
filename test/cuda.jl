@@ -26,11 +26,17 @@ else
         g_gpu = gradient(f, AutoTenferro(), x)
         @test g_gpu ≈ g_cpu rtol = 1e-5
 
-        # gelu_erf is composed from the core erf op (SpecialFunctions extension).
-        ge(a) = sum(NNlib.gelu_erf.(a))
-        ge_cpu = gradient(ge, AutoTenferro(), x)
-        ge_gpu = gradient(ge, AutoTenferro(), x)
-        @test ge_gpu ≈ ge_cpu rtol = 1e-5
+        # Activations run natively through tenferro-rs on CUDA (except relu, which
+        # composes from select); compare CPU and CUDA gradients.
+        for act in (NNlib.sigmoid, NNlib.swish, NNlib.softplus, NNlib.gelu_erf, NNlib.gelu_tanh, NNlib.relu)
+            actloss(a) = sum(act.(a))
+            Tenferro.set_device!(:cpu)
+            ga_cpu = gradient(actloss, AutoTenferro(), x)
+            Tenferro.set_device!(:cuda)
+            ga_gpu = gradient(actloss, AutoTenferro(), x)
+            @test ga_gpu ≈ ga_cpu rtol = 1e-5
+        end
+        @test Tenferro.trim_cuda_pool!() === nothing
 
         # Fused dense + logit cross-entropy use their generic compositions on CUDA.
         W = randn(r, Float32, 5, 4)
