@@ -12,11 +12,12 @@ end
     p = (; W, V, b)
     g1 = gradient(loss, AutoTenferro(), p, Constant([1.0, 2.0, 3.0]))
     before = cache_stats()
-    # Same function and shapes, new data: one reverse pass that hits the cache.
+    # Same function and shapes, new data: one reverse pass that hits the cached fragments.
     g2 = gradient(loss, AutoTenferro(), p, Constant([-1.0, 0.5, 2.0]))
     after = cache_stats()
+    @test after.entries == before.entries
     @test after.misses == before.misses
-    @test after.hits == before.hits + 1
+    @test after.hits > before.hits
     g3 = gradient(loss, AutoTenferro(), p, Constant([1.0, 2.0, 3.0]))
     @test g3 == g1
     @test g2 != g1

@@ -256,8 +256,8 @@ define_extension_runtime! {
     runtime = XentRuntime,
     family_id = FAMILY,
     op_type = XentOp,
-    execute_in_session = execute_xent,
-    session_supported = supported,
+    execute_on_borrowed_engine = execute_xent,
+    borrowed_engine_supported = supported,
     backend_bound = Engine,
 }
 

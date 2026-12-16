@@ -2,11 +2,11 @@
 
 Tenferro.jl is an experimental Julia interface to [tenferro-rs](https://github.com/tensor4all/tenferro-rs). It uses RustCall.jl to run tensor operations and exposes tenferro-rs automatic differentiation through DifferentiationInterface.jl.
 
-The bundled tenferro-rs submodule is pinned to the 0.12.0 release commit
-(`d48982d3`, tagged `v0.12.0`). The Rust bridge uses the 0.12 one-call-grammar
-APIs and its semantic-program AD APIs. It builds the faer-backed CPU stack
-(`threadteam` 0.5) and the CUDA backend (`tenferro-gpu`); CUDA libraries are
-loaded at run time and are not needed for CPU use.
+The bundled tenferro-rs submodule is pinned to the 0.14.0 release commit
+(`07639ed5`, tagged `v0.14.0`). The Rust bridge uses the 0.14 one-call-grammar
+APIs and its semantic-program AD APIs. It builds the `colmat`/`faer`-backed CPU
+stack (`threadteam` 0.6) and the CUDA backend (`tenferro-gpu`); CUDA libraries
+are loaded at run time and are not needed for CPU use.
 
 ## Setup
 
@@ -159,12 +159,18 @@ fails (Tenferro warns with the exact commands when it sees CUDA.jl already
 loaded). Borrowing the CUDA.jl allocation without any copy still needs an
 upstream borrowed-buffer API.
 
-The bridge's fused dense, cross-entropy, activation and sliding-window kernels
-are CPU-only. On CUDA the same operations are composed from core operations
+The bridge's fused dense, cross-entropy, ReLU and sliding-window kernels are
+CPU-only. On CUDA the same operations are composed from core operations
 (`dot_general`, slicing, reductions, elementwise broadcasts), so they stay
 differentiable; `Tenferro.dense` and `Tenferro.logitcrossentropy` dispatch to
-those compositions automatically. `AutoTenferroTraced()` is not supported on
-CUDA yet and throws an `ArgumentError`.
+those compositions automatically, while `sigmoid`, `swish`, `softplus`,
+`gelu_erf` and `gelu_tanh` run directly through tenferro-rs on CUDA as well.
+CUDA defaults to tenferro-rs's coalescing VMM caching allocator (`vmm`), which
+retains freed device blocks for reuse; call `Tenferro.trim_cuda_pool!()` to
+release idle cached memory when sharing a GPU with CUDA.jl, or set
+`TENFERRO_CUDA_ALLOCATOR=pool` before opening the CUDA engine.
+`AutoTenferroTraced()` is not supported on CUDA yet and throws an
+`ArgumentError`.
 
 ## Tensor types
 

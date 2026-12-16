@@ -21,6 +21,15 @@ num_threads
 set_num_threads
 dense
 logitcrossentropy
+device
+set_device!
+setup_cuda!
+cuda_available
+cuda_device_count
+trim_cuda_pool!
+transfer_stats
+reset_transfer_stats!
+copy_to_device!
 ```
 
 Element-type conversion and rounding use Base's functions on tensors: `S.(x)`,

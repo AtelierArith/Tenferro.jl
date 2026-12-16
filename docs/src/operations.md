@@ -151,8 +151,8 @@ inputs to these eight mathematical functions are rejected rather than
 implicitly converted to floating-point; explicitly convert the input first.
 
 `exp(A)` is a matrix function and is not provided by these elementwise methods.
-Loading SpecialFunctions.jl enables `erf.(x)` for real tensors through a
-package extension.
+Loading SpecialFunctions.jl enables `erf.(x)` and `erfc.(x)` for real tensors
+through a package extension (`erfc` is CPU-only in tenferro-rs 0.14.0).
 
 ## Broadcast fallback
 

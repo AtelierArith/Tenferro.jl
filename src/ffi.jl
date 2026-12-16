@@ -326,6 +326,20 @@ Number of CUDA devices the driver reports (`0` when CUDA is unavailable).
 cuda_device_count() = Int(RustCrate.cuda_device_count())
 
 """
+    Tenferro.trim_cuda_pool!()
+
+Release idle cached device memory held by the open CUDA runtime's allocator
+(a no-op when no CUDA engine is open). Live allocations are unaffected. Useful
+when sharing a GPU process with CUDA.jl under tenferro-rs's default VMM
+caching allocator (`TENFERRO_CUDA_ALLOCATOR=vmm`); alternatively set
+`TENFERRO_CUDA_ALLOCATOR=pool` before opening the CUDA engine.
+"""
+function trim_cuda_pool!()
+    RustCall.result_to_exception(RustCrate.trim_cuda_pool())
+    return nothing
+end
+
+"""
     Tenferro.set_device!(device::Symbol, ordinal::Integer=0) -> Symbol
 
 Select the process-wide backend and open its engine: `:cpu` (the default) or

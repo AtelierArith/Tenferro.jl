@@ -81,18 +81,20 @@ fn device_tensor(shape: &[usize], kind: i32, data: u64) -> FfiResult<Tensor> {
         cuda_raw(exec, "tenferro device input", |session| {
             macro_rules! make {
                 ($t:ty) => {{
-                    let typed = session.alloc_output::<$t>(shape)?;
-                    let dst = session.tensor_mut(&typed)?;
+                    let out = session.alloc_output_uninit::<$t>(shape)?;
                     cuda_context_sync();
+                    // SAFETY: `copy_bytes` writes every byte of `out` on `session.stream()`
+                    // before `cuda_context_sync` completes and `assume_init` exposes the tensor.
                     unsafe {
                         session.copy_bytes(
-                            dst.raw_ptr(),
+                            out.raw_ptr(),
                             data as usize as *const std::ffi::c_void,
-                            dst.byte_len(),
+                            out.byte_len(),
                             "tenferro device input",
                         )?;
                     }
                     cuda_context_sync();
+                    let typed = unsafe { out.assume_init()? };
                     Ok(Tensor::from_typed(typed))
                 }};
             }
@@ -128,6 +130,12 @@ pub fn device() -> i32 {
 #[julia]
 pub fn cuda_device_count() -> i32 {
     engine::cuda_device_count()
+}
+
+/// Release idle cached pages held by the open CUDA runtime's allocator (no-op on CPU).
+#[julia]
+pub fn trim_cuda_pool() -> Result<i32, String> {
+    engine::trim_cuda_pool().map(|()| 0)
 }
 
 /// Request `threads` CPU worker threads for tenferro-rs kernels (1 = serial).
@@ -447,13 +455,15 @@ fn shared_runtime() -> Result<std::sync::Arc<EagerRuntime>, String> {
         .clone()
 }
 
-/// Prepared-derivative cache statistics of the shared eager runtime:
-/// `[entries, hits, misses]`.
+/// Derivative cache statistics of the shared eager runtime: `[entries, hits, misses]`
+/// combined across the per-node variant-fragment table (used by `backward`/`jvp`) and
+/// the whole-program prepared-derivative cache.
 #[julia]
 pub fn derivative_cache_stats(out: &mut [u64]) -> Result<i32, String> {
     let stats = shared_runtime()?.cache_stats().map_err(|err| err.to_string())?;
     let p = stats.prepared_derivatives;
-    let values = [p.entries as u64, p.hits, p.misses];
+    let v = stats.variant_fragments;
+    let values = [(p.entries + v.entries) as u64, p.hits + v.hits, p.misses + v.misses];
     if out.len() != values.len() {
         return Err("statistics buffer must have three entries".into());
     }
@@ -855,6 +865,7 @@ fn copy_tensor_to_device(tensor: &Tensor, destination: u64, kind: i32) -> FfiRes
                     10 => s.sign(x),
                     11 => s.abs(x),
                     12 => s.erf(x),
+                    13 => s.erfc(x),
                     _ => unreachable!(),
                 })?,
             )
@@ -1439,7 +1450,7 @@ fn run_traced(
     outputs: &[&tenferro_runtime::TracedTensor],
     call: Option<Box<[u64]>>,
 ) -> FfiResult<Vec<Tensor>> {
-    let program = tenferro_runtime::GraphCompiler::new().compile_many(outputs)?;
+    let program = tenferro_runtime::GraphCompiler::new().compile(outputs, &[])?;
     let inputs = traced_inputs(&program, nodes)?;
     let call = match (&inputs, call) {
         (Some(_), Some(key)) => traced_sources(&program, nodes).map(|sources| (key, sources)),
@@ -1701,6 +1712,7 @@ impl TracedGraph {
                 10 => x.sign()?,
                 11 => x.abs()?,
                 12 => x.erf()?,
+                13 => x.erfc()?,
                 _ => unreachable!(),
             })
         })();

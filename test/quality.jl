@@ -1,7 +1,9 @@
 using Test, Tenferro, Aqua, JET, DifferentiationInterface
 
 @testset "Package quality" begin
-    Aqua.test_all(Tenferro)
+    # The CUDA JLLs are intentionally not imported (their RTLD_DEEPBIND loading
+    # splits cuBLAS from cuTENSOR); setup_cuda! reads their Artifacts.toml directly.
+    Aqua.test_all(Tenferro; stale_deps=(; ignore=[:CUDA_Compiler_jll, :CUDA_Runtime_jll, :CUTENSOR_jll]))
     ctx = EagerContext()
     x = EagerTensor(ctx, ones(2, 2))
     JET.@test_call target_modules=(Tenferro,) x + x
