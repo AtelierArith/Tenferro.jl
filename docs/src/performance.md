@@ -23,6 +23,36 @@ sum in a different order than serial ones, so results can differ in the last bit
 default stays serial so that results are reproducible and the engine does not compete with
 Julia or BLAS threads.
 
+### CPU thread settings for TenferroLux
+
+For the TenferroLux MNIST CNN with `AutoTenferroTraced()`, start with one BLAS
+thread and four Tenferro workers. Set both before warming up the model.
+
+```julia
+using LinearAlgebra, Tenferro
+
+BLAS.set_num_threads(1)
+Tenferro.set_num_threads(4)
+```
+
+The native dense layer uses Julia's BLAS for matrix products. Tenferro schedules
+work such as convolution window extraction and pooling on its own worker pool.
+The two settings apply across the process and can be tuned independently.
+
+On an Intel Core i9-9900K with tenferro-rs v0.15.0, Julia 1.13.5 (one thread)
+and OpenBLAS, the following timings cover the loss and parameter gradients for
+one batch of 512 Float32 images. Each range spans the medians of two runs of
+25 `TenferroLux.withgradient` calls after warm-up.
+
+| BLAS threads | Tenferro workers | Median time per batch (ms) |
+|---:|---:|---:|
+| 1 | 4 | 38.7–39.4 |
+| 1 | 8 | 44.3–44.7 |
+| 4 | 4 | 42.4–46.5 |
+| 8 | 8 | 54.6–56.6 |
+
+Recheck the settings when changing the model, batch size, AD backend or CPU.
+
 ## Reusing derivative programs
 
 All eager contexts share one tenferro-rs eager runtime. Its caches of compiled derivative

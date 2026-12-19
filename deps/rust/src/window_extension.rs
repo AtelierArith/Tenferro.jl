@@ -630,7 +630,7 @@ pub fn apply_eager(
         Arc::new(op),
         inputs,
         |target| {
-            extension_module::<tenferro_cpu::CpuEngine>(target.engine_id).map_err(|e| {
+            extension_module::<tenferro_cpu::CpuEngine>(target.into_engine_id()).map_err(|e| {
                 tenferro_runtime::Error::runtime_state_source(
                     "window extension",
                     tenferro_runtime::ErrorPhase::Execution,

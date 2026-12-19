@@ -8,7 +8,7 @@ Tenferro.jl is the Julia interface to [tenferro-rs](https://github.com/tensor4al
 `deps/rust` is a RustCall cdylib that owns the eager runtime and the process-wide CPU/CUDA
 engines; `src/` exposes `EagerTensor`, `TracedTensor`, the DifferentiationInterface backends
 (`AutoTenferro`, `AutoTenferroTraced`), and extensions for NNlib, Functors, ChainRulesCore and
-SpecialFunctions. `extern/tenferro-rs` is the pinned v0.14.0 submodule.
+SpecialFunctions. `extern/tenferro-rs` is the pinned v0.15.0 submodule.
 
 ## Layout
 

@@ -464,7 +464,7 @@ pub fn apply_eager(
         Arc::new(XentOp::loss(scale)),
         &[yhat, y],
         |target| {
-            extension_module::<tenferro_cpu::CpuEngine>(target.engine_id).map_err(|e| {
+            extension_module::<tenferro_cpu::CpuEngine>(target.into_engine_id()).map_err(|e| {
                 tenferro_runtime::Error::runtime_state_source(
                     "cross-entropy extension",
                     tenferro_runtime::ErrorPhase::Execution,
