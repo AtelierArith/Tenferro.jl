@@ -243,7 +243,7 @@ pub fn apply_eager(
         Arc::new(ReluOp { mask: false }),
         &[input],
         |target| {
-            extension_module::<tenferro_cpu::CpuEngine>(target.engine_id).map_err(|e| {
+            extension_module::<tenferro_cpu::CpuEngine>(target.into_engine_id()).map_err(|e| {
                 tenferro_runtime::Error::runtime_state_source(
                     "relu extension",
                     tenferro_runtime::ErrorPhase::Execution,

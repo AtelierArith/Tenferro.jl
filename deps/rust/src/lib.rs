@@ -1217,7 +1217,7 @@ fn copy_tensor_to_device(tensor: &Tensor, destination: u64, kind: i32) -> FfiRes
                                 &[a, b],
                                 |target| {
                                     rem_extension::extension_module::<tenferro_cpu::CpuEngine>(
-                                        target.engine_id,
+                                        target.into_engine_id(),
                                     )
                                     .map_err(|e| {
                                         tenferro_runtime::Error::runtime_state_source(

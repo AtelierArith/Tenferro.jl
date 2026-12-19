@@ -26,15 +26,15 @@ else
         g_gpu = gradient(f, AutoTenferro(), x)
         @test g_gpu ≈ g_cpu rtol = 1e-5
 
-        # Activations run natively through tenferro-rs on CUDA (except relu, which
-        # composes from select); compare CPU and CUDA gradients.
+        # Compare CUDA's native activations and composed ReLU against CPU results.
         for act in (NNlib.sigmoid, NNlib.swish, NNlib.softplus, NNlib.gelu_erf, NNlib.gelu_tanh, NNlib.relu)
             actloss(a) = sum(act.(a))
             Tenferro.set_device!(:cpu)
-            ga_cpu = gradient(actloss, AutoTenferro(), x)
+            value_cpu, grad_cpu = value_and_gradient(actloss, AutoTenferro(), x)
             Tenferro.set_device!(:cuda)
-            ga_gpu = gradient(actloss, AutoTenferro(), x)
-            @test ga_gpu ≈ ga_cpu rtol = 1e-5
+            value_gpu, grad_gpu = value_and_gradient(actloss, AutoTenferro(), x)
+            @test value_gpu ≈ value_cpu rtol = 1e-5
+            @test grad_gpu ≈ grad_cpu rtol = 1e-5
         end
         @test Tenferro.trim_cuda_pool!() === nothing
 

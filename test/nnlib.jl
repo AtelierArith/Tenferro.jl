@@ -38,6 +38,17 @@ const KINKS = [0.0, -3.0, 3.0, 6.0, 1.0, -1.0, 0.5, -0.5]
     end
 end
 
+@testset "native activation pushforwards match NNlib" begin
+    x = SMOOTH_POINTS
+    direction = [-0.4, 0.2, 0.8, -0.5, 0.3, 0.7]
+    h = 1e-5
+    for backend in BACKENDS, f in (sigmoid, swish, softplus, gelu_erf, gelu_tanh)
+        (dy,) = pushforward(a -> f.(a), backend, x, (direction,))
+        expected = (f.(x .+ h .* direction) .- f.(x .- h .* direction)) ./ (2h)
+        @test dy ≈ expected rtol = 1e-6
+    end
+end
+
 @testset "activation derivatives at kinks follow NNlib's rules" begin
     for backend in BACKENDS
         for f in (relu, relu6, leakyrelu, elu, celu, selu, hardswish, hardσ, hardtanh, softshrink, trelu, softplus)
