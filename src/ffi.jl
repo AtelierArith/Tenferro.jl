@@ -9,6 +9,7 @@ _dims(x::AbstractArray) = UInt[size(x)...]
 
 # Device-to-device transfer counters, for tests and benchmarks. A GPU array that
 # cannot use the device path increments `host_fallbacks`.
+const _BORROWED_INPUTS = Ref(0)
 const _D2D_INPUTS = Ref(0)
 const _D2D_GRADIENTS = Ref(0)
 const _D2D_OUTPUTS = Ref(0)
@@ -18,11 +19,13 @@ const _HOST_FALLBACKS = Ref(0)
     Tenferro.transfer_stats() -> NamedTuple
 
 Counts of the GPU transfer paths since the last [`Tenferro.reset_transfer_stats!`](@ref):
-`device_inputs` (CUDA array → device tensor), `device_gradients` (device gradient →
+`borrowed_inputs` (CUDA array borrowed zero-copy through DLPack), `device_inputs` (CUDA
+array copied device-to-device into a device tensor), `device_gradients` (device gradient →
 CUDA array), `device_outputs` (other device tensor → CUDA array, such as states), and
 `host_fallbacks` (a GPU array that had to go through the host).
 """
 transfer_stats() = (;
+    borrowed_inputs=_BORROWED_INPUTS[],
     device_inputs=_D2D_INPUTS[],
     device_gradients=_D2D_GRADIENTS[],
     device_outputs=_D2D_OUTPUTS[],
@@ -35,10 +38,57 @@ transfer_stats() = (;
 Reset the counters returned by [`Tenferro.transfer_stats`](@ref).
 """
 function reset_transfer_stats!()
+    _BORROWED_INPUTS[] = 0
     _D2D_INPUTS[] = 0
     _D2D_GRADIENTS[] = 0
     _D2D_OUTPUTS[] = 0
     _HOST_FALLBACKS[] = 0
+    return nothing
+end
+
+# Julia owners of borrowed CUDA.jl allocations. Keeping the array here (keyed by the token
+# passed to Rust) roots it until tenferro's DLPack deleter queues the token and we drain it.
+const _BORROWED_OWNERS = Dict{UInt64,Any}()
+const _BORROWED_LOCK = ReentrantLock()
+const _BORROWED_TOKEN = Ref{UInt64}(0)
+
+function _register_borrowed(x)
+    lock(_BORROWED_LOCK) do
+        token = (_BORROWED_TOKEN[] += 1)
+        _BORROWED_OWNERS[token] = x
+        return token
+    end
+end
+
+# Drop the Julia GC roots of allocations whose DLPack deleter has run. The deleter only queues
+# a notification (it runs under tenferro's runtime lock), so this is safe to call from Julia.
+function _drain_borrowed!()
+    buf = Vector{UInt64}(undef, 64)
+    while true
+        n = Int(RustCrate.drain_dlpack_notifications(buf))
+        n == 0 && break
+        lock(_BORROWED_LOCK) do
+            for i in 1:n
+                delete!(_BORROWED_OWNERS, buf[i])
+            end
+        end
+    end
+    return nothing
+end
+
+"""
+    Tenferro.synchronize_borrowed!()
+
+Synchronize the CUDA engine and runtime so that completed reads of borrowed CUDA.jl
+allocations release their tenferro ownership, then drop the corresponding Julia GC roots.
+Borrowed allocations are read-only while any tenferro value refers to them, so call this
+after dropping those values and before writing to the CUDA.jl array in place. Gradient calls
+through DifferentiationInterface close their context and call this automatically; call it
+yourself after using a borrowed [`Tenferro.EagerTensor`](@ref) directly.
+"""
+function synchronize_borrowed!()
+    RustCall.result_to_exception(RustCrate.synchronize_device())
+    _drain_borrowed!()
     return nothing
 end
 
@@ -62,6 +112,23 @@ function _is_contiguous_array(x)
         expected *= size(x, dim)
     end
     return true
+end
+
+# Try importing a contiguous CUDA array as a read-only borrowed leaf through DLPack. Returns
+# the node id, or `-1` on rejection (the caller falls back to the device-to-device copy).
+function _try_borrow_device(graph, call, ptr::UInt64, dims, x, kind)
+    _drain_borrowed!()
+    token = _register_borrowed(x)
+    id = try
+        RustCall.result_to_exception(_rust_call(graph, call, ptr, dims, kind, token))
+    catch
+        -1
+    end
+    id >= 0 && return id
+    # The Rust side queues the token on failures before import; a failure after import
+    # leaves the descriptor to the runtime, whose deleter notifies later.
+    _drain_borrowed!()
+    return -1
 end
 
 # A new array filled by `f(bytes)`. Every bridge writer (`encode` on the Rust side) checks the

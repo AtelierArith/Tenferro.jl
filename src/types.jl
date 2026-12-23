@@ -46,15 +46,26 @@ function EagerTensor(ctx::EagerContext, x::AbstractArray{T,N}) where {T<:TensorE
     return EagerTensor{T,N,typeof(ctx.graph)}(ctx.graph, id, size(x))
 end
 
-# A contiguous GPU array goes straight to the device (D2D); anything else falls
-# back to the host copy of the generic method.
+# A contiguous GPU array is borrowed read-only through DLPack when possible (zero copy),
+# otherwise copied straight to the device (D2D); anything else falls back to the host copy of
+# the generic method.
 function EagerTensor(ctx::EagerContext, x::AbstractGPUArray{T,N}) where {T<:TensorElement,N}
     if device() === :cuda && _is_contiguous_array(x)
         buffer = _device_buffer(x)
         if buffer !== nothing
+            ptr = UInt64(buffer[1])
+            dims = _dims(x)
+            kind = _typed_kind(T)
+            if T !== Bool
+                id = _try_borrow_device(ctx.graph, RustCrate.input_device_dlpack, ptr, dims, x, kind)
+                if id >= 0
+                    _BORROWED_INPUTS[] += 1
+                    return EagerTensor{T,N,typeof(ctx.graph)}(ctx.graph, id, size(x))
+                end
+            end
             id = try
                 RustCall.result_to_exception(
-                    _rust_call(ctx.graph, RustCrate.input_device_array, UInt64(buffer[1]), _dims(x), _typed_kind(T))
+                    _rust_call(ctx.graph, RustCrate.input_device_array, ptr, dims, kind)
                 )
             catch
                 -1

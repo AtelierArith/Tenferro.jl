@@ -298,6 +298,18 @@ pub fn with_engine_programs<R>(f: impl FnOnce(&mut CpuEngine, &mut TracedProgram
     Ok(f(&mut shared.cpu, &mut shared.programs))
 }
 
+/// Synchronize the selected engine and complete pending device work and foreign releases.
+pub fn synchronize() -> Result<(), String> {
+    with_backend(|engine| match engine {
+        EngineRef::Cpu(_) => Ok(()),
+        EngineRef::Cuda(engine) => {
+            engine.synchronize().map_err(|err| err.to_string())?;
+            engine.runtime().synchronize().map_err(|err| err.to_string())?;
+            Ok(())
+        }
+    })
+}
+
 /// The number of worker threads of the shared engine (1 on CUDA).
 pub fn engine_threads() -> usize {
     with_backend(|engine| match engine {

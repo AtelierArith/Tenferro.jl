@@ -27,6 +27,7 @@ setup_cuda!
 cuda_available
 cuda_device_count
 trim_cuda_pool!
+synchronize_borrowed!
 transfer_stats
 reset_transfer_stats!
 copy_to_device!

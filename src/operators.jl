@@ -425,9 +425,19 @@ function _eager_constant(graph, b::AbstractGPUArray{T,N}) where {T<:TensorElemen
     if device() === :cuda && _is_contiguous_array(b)
         buffer = _device_buffer(b)
         if buffer !== nothing
+            ptr = UInt64(buffer[1])
+            dims = _dims(b)
+            kind = _typed_kind(T)
+            if T !== Bool
+                id = _try_borrow_device(graph, RustCrate.constant_device_dlpack, ptr, dims, b, kind)
+                if id >= 0
+                    _BORROWED_INPUTS[] += 1
+                    return EagerTensor{T,N,typeof(graph)}(graph, id, size(b))
+                end
+            end
             id = try
                 RustCall.result_to_exception(
-                    _rust_call(graph, RustCrate.constant_device_array, UInt64(buffer[1]), _dims(b), _typed_kind(T))
+                    _rust_call(graph, RustCrate.constant_device_array, ptr, dims, kind)
                 )
             catch
                 -1
