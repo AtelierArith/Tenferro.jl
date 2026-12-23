@@ -65,10 +65,12 @@ _match_inputs(x, g) = g
 # to `body`. The context is closed when `body` returns or anything throws: its tenferro-rs
 # graph is freed at once instead of whenever Julia's GC finalizes it. (Live eager graphs
 # share one runtime, whose reverse passes scan every live tensor, so graphs left for the GC
-# make later steps slower.) Tensors of the context must not be used after the call.
+# make later steps slower.) Borrowed CUDA arrays are synchronized and released before return,
+# so callers can write to them in place. Tensors of the context must not be used after the call.
 function _record(body::B, backend::_Backend, f::F, x, contexts) where {B,F}
     _select_device(backend, x, contexts)
     ctx = _new_context(backend)
+    borrowed_before = _BORROWED_INPUTS[]
     try
         inputs = _tree_inputs(ctx, x)
         output = f(inputs, map(DI.unwrap, contexts)...)
@@ -76,6 +78,11 @@ function _record(body::B, backend::_Backend, f::F, x, contexts) where {B,F}
         return body(ctx, inputs, output)
     finally
         close(ctx)
+        if _BORROWED_INPUTS[] == borrowed_before
+            _drain_borrowed!()
+        else
+            synchronize_borrowed!()
+        end
     end
 end
 

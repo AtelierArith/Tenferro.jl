@@ -14,7 +14,184 @@ use rustcall_julia_macros::julia;
 #[global_allocator]
 static ALLOCATOR: alloc::CachingAlloc = alloc::CachingAlloc;
 
+use std::sync::Mutex;
+
 use tenferro_ad::{EagerRuntime, EagerSession, EagerTensor, Tensor};
+use tenferro_gpu::cuda::dlpack::{
+    DLDevice, DLDataType, DLPackVersion, DLTensor, DLManagedTensorVersioned, DlpackTensor,
+    ReadyOn, DLPACK_FLAG_BITMASK_READ_ONLY, DLPACK_MAJOR_VERSION, DLPACK_MINOR_VERSION,
+    K_DL_COMPLEX, K_DL_CUDA, K_DL_FLOAT, K_DL_INT,
+};
+
+/// Tokens of borrowed DLPack owners whose deleter has run.
+///
+/// The deleter queues here instead of calling back into Julia or tenferro: it can run on any
+/// host thread while tenferro's runtime lock is held. Julia drains this queue and drops its GC
+/// roots on its own thread.
+static DLPACK_NOTIFICATIONS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+
+fn queue_dlpack_notification(token: u64) {
+    DLPACK_NOTIFICATIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(token);
+}
+
+/// What the DLPack deleter needs: the token of the Julia owner (the `CuArray`) and the axes the
+/// descriptor points to, which must outlive the descriptor.
+struct BridgeKeepalive {
+    token: u64,
+    shape: Vec<i64>,
+    strides: Vec<i64>,
+}
+
+unsafe extern "C" fn dlpack_deleter(raw: *mut DLManagedTensorVersioned) {
+    // SAFETY: `dlpack_descriptor` leaked both boxes, and tenferro calls the deleter once.
+    let managed = unsafe { Box::from_raw(raw) };
+    let keepalive = unsafe { Box::from_raw(managed.manager_ctx.cast::<BridgeKeepalive>()) };
+    queue_dlpack_notification(keepalive.token);
+}
+
+/// Describe a CUDA.jl allocation as a read-only DLPack 1.x descriptor with explicit compact
+/// column-major strides.
+fn dlpack_descriptor(
+    data: u64,
+    shape: &[usize],
+    kind: i32,
+    token: u64,
+    device: usize,
+) -> FfiResult<DlpackTensor> {
+    let (code, bits) = match kind {
+        0 => (K_DL_FLOAT, 32),
+        1 => (K_DL_FLOAT, 64),
+        2 => (K_DL_INT, 32),
+        3 => (K_DL_INT, 64),
+        4 => (K_DL_COMPLEX, 64),
+        5 => (K_DL_COMPLEX, 128),
+        _ => return Err("unsupported element type for DLPack import".into()),
+    };
+    let shape: Vec<i64> = shape
+        .iter()
+        .map(|&extent| i64::try_from(extent).map_err(|_| "shape extent overflows i64"))
+        .collect::<Result<_, _>>()?;
+    let mut stride = 1i64;
+    let mut strides = Vec::with_capacity(shape.len());
+    for &extent in &shape {
+        strides.push(stride);
+        stride = stride
+            .checked_mul(extent)
+            .ok_or("compact column-major strides overflow i64")?;
+    }
+    let ndim = i32::try_from(shape.len()).map_err(|_| "rank overflows i32")?;
+    let device_id = i32::try_from(device).map_err(|_| "CUDA device ordinal overflows i32")?;
+    let mut keepalive = Box::new(BridgeKeepalive {
+        token,
+        shape,
+        strides,
+    });
+    let dl_tensor = DLTensor {
+        data: data as usize as *mut std::ffi::c_void,
+        device: DLDevice {
+            device_type: K_DL_CUDA,
+            device_id,
+        },
+        ndim,
+        dtype: DLDataType { code, bits, lanes: 1 },
+        shape: keepalive.shape.as_mut_ptr(),
+        strides: keepalive.strides.as_mut_ptr(),
+        byte_offset: 0,
+    };
+    let managed = Box::new(DLManagedTensorVersioned {
+        version: DLPackVersion {
+            major: DLPACK_MAJOR_VERSION,
+            minor: DLPACK_MINOR_VERSION,
+        },
+        manager_ctx: Box::into_raw(keepalive).cast(),
+        deleter: Some(dlpack_deleter),
+        flags: DLPACK_FLAG_BITMASK_READ_ONLY,
+        dl_tensor,
+    });
+    // SAFETY: `managed` is uniquely owned and its shape/strides live inside the keepalive
+    // box freed by `dlpack_deleter`; the caller keeps the device memory alive through `token`.
+    unsafe { DlpackTensor::from_raw(Box::into_raw(managed)) }.map_err(|err| err.to_string().into())
+}
+
+/// Import a CUDA.jl allocation as a borrowed device tensor of the selected runtime: no new
+/// allocation and no copy. The producer is synchronized before the runtime reads it.
+///
+/// Once the descriptor is constructed, its deleter (or the runtime that retains the tensor)
+/// is responsible for queueing `token` exactly when the allocation is released. Errors before
+/// that queue `token` here, so the caller may drain the notification queue and drop its root
+/// on either failure path.
+fn borrowed_device_tensor(
+    shape: &[usize],
+    kind: i32,
+    data: u64,
+    token: u64,
+) -> FfiResult<Tensor> {
+    engine::with_backend(|be| {
+        let engine::EngineRef::Cuda(engine) = be else {
+            queue_dlpack_notification(token);
+            return Err("DLPack import requires the CUDA backend".into());
+        };
+        let device = engine.runtime().device_ordinal();
+        cuda_context_sync();
+        let descriptor = match dlpack_descriptor(data, shape, kind, token, device) {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                queue_dlpack_notification(token);
+                return Err(error);
+            }
+        };
+        match engine.import_dlpack(descriptor, ReadyOn::synchronized()) {
+            Ok((tensor, _lease)) => Ok(tensor),
+            // Dropping `rejected` calls the descriptor's deleter, which queues `token`.
+            Err(rejected) => Err(format!("DLPack import rejected: {}", rejected.error).into()),
+        }
+    })
+}
+
+/// Drain up to `out.len()` DLPack deleter notifications and return how many were written.
+#[julia]
+pub fn drain_dlpack_notifications(out: &mut [u64]) -> usize {
+    let mut queue = DLPACK_NOTIFICATIONS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let n = queue.len().min(out.len());
+    out[..n].copy_from_slice(&queue[..n]);
+    queue.drain(..n);
+    n
+}
+
+/// Synchronize the selected engine and complete pending foreign releases.
+#[julia]
+pub fn synchronize_device() -> Result<i32, String> {
+    engine::synchronize()?;
+    Ok(0)
+}
+
+/// CUDA runtime counters used to check the zero-copy path:
+/// `[device allocations, live allocations, live foreign imports, launches]`.
+#[julia]
+pub fn cuda_runtime_stats(out: &mut [u64]) -> Result<i32, String> {
+    if out.len() != 4 {
+        return Err("runtime stats buffer must have four entries".into());
+    }
+    engine::with_backend(|be| -> Result<(), String> {
+        match be {
+            engine::EngineRef::Cpu(_) => out.fill(0),
+            engine::EngineRef::Cuda(engine) => {
+                let stats = engine.runtime().stats().map_err(|err| err.to_string())?;
+                out[0] = stats.retirement.allocations;
+                out[1] = stats.live_allocations as u64;
+                out[2] = stats.foreign_live as u64;
+                out[3] = stats.retirement.launches;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(0)
+}
 
 /// Run `f` in an eager session of `ctx` on the shared engine (CPU or CUDA).
 fn eager_session<T, E: From<tenferro_ad::Error>>(
@@ -635,6 +812,57 @@ fn copy_tensor_to_device(tensor: &Tensor, destination: u64, kind: i32) -> FfiRes
         let result = (|| -> FfiResult<EagerTensor> {
             let ctx = self.ctx.as_ref().ok_or_else(|| self.init_error.as_str())?;
             let tensor = device_tensor(shape, kind, data)?;
+            leaf_from(ctx, tensor, false)
+        })();
+        let value = result.map_err(|err| err.to_string())?;
+        Ok(self.push(value))
+    }
+
+    /// Like `input_device_array`, but the contiguous CUDA allocation is borrowed through a
+    /// read-only DLPack 1.x descriptor instead of copied. `owner` is a Julia token whose GC root
+    /// is kept until the descriptor's deleter queues it for draining.
+    #[julia]
+    pub fn input_device_dlpack(
+        &mut self,
+        data: u64,
+        shape: &[usize],
+        kind: i32,
+        owner: u64,
+    ) -> Result<i64, String> {
+        let result = (|| -> FfiResult<EagerTensor> {
+            let ctx = match self.ctx.as_ref() {
+                Some(ctx) => ctx,
+                None => {
+                    queue_dlpack_notification(owner);
+                    return Err(self.init_error.as_str().into());
+                }
+            };
+            let tensor = borrowed_device_tensor(shape, kind, data, owner)?;
+            leaf_from(ctx, tensor, matches!(kind, 0 | 1 | 4 | 5))
+        })();
+        let value = result.map_err(|err| err.to_string())?;
+        Ok(self.push(value))
+    }
+
+    /// Like `constant_device_array`, but borrowing the CUDA allocation read-only through
+    /// DLPack instead of copying it.
+    #[julia]
+    pub fn constant_device_dlpack(
+        &mut self,
+        data: u64,
+        shape: &[usize],
+        kind: i32,
+        owner: u64,
+    ) -> Result<i64, String> {
+        let result = (|| -> FfiResult<EagerTensor> {
+            let ctx = match self.ctx.as_ref() {
+                Some(ctx) => ctx,
+                None => {
+                    queue_dlpack_notification(owner);
+                    return Err(self.init_error.as_str().into());
+                }
+            };
+            let tensor = borrowed_device_tensor(shape, kind, data, owner)?;
             leaf_from(ctx, tensor, false)
         })();
         let value = result.map_err(|err| err.to_string())?;
