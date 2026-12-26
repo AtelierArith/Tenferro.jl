@@ -21,7 +21,11 @@ jobs:
         with:
           version: '1'
       - uses: dtolnay/rust-toolchain@stable
+        id: rust
+      # RustCall precompilation records the compiler that built the library.
       - uses: julia-actions/cache@v3
+        with:
+          cache-name: julia-cache-${{ github.workflow }}-${{ github.job }}-${{ steps.rust.outputs.cachekey }}
       - name: Instantiate
         run: julia --project -e 'using Pkg; Pkg.instantiate(; workspace=true)'
       - name: Test
