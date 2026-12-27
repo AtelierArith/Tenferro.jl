@@ -2,15 +2,15 @@
 
 Tenferro.jl is an experimental Julia interface to [tenferro-rs](https://github.com/tensor4all/tenferro-rs). It uses RustCall.jl to run tensor operations and exposes tenferro-rs automatic differentiation through DifferentiationInterface.jl.
 
-The bundled tenferro-rs submodule is pinned to the 0.15.0 release commit
-(`9ddd2c10`, tagged `v0.15.0`). The Rust bridge uses its one-call-grammar
+The bundled tenferro-rs submodule is pinned to the 0.17.0 release commit
+(`d92ff483`, tagged `v0.17.0`). The Rust bridge uses its one-call-grammar
 APIs and semantic-program AD APIs. It builds the `colmat`/`faer`-backed CPU
-stack (`threadteam` 0.6) and the CUDA backend (`tenferro-gpu`); CUDA libraries
+stack (`threadteam` 0.7) and the CUDA backend (`tenferro-gpu`); CUDA libraries
 are loaded at run time and are not needed for CPU use.
 
 ## Setup
 
-Julia 1.13 or later and a Rust toolchain are required. Initialize the tenferro-rs submodule, then instantiate and build the package:
+Julia 1.13 or later and Rust 1.96 or later are required. Initialize the tenferro-rs submodule, then instantiate and build the package:
 
 ```sh
 git submodule update --init --recursive
